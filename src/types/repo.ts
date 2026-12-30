@@ -146,3 +146,45 @@ export interface ScanProgress {
 }
 
 export type ArcViewMode = 'focus' | 'all'
+
+export type CityColorMode = 'language' | 'risk' | 'districts'
+
+export type RiskLevel = 'Low' | 'Medium' | 'High'
+
+export interface FileInsights {
+  role: string
+  riskLevel: RiskLevel
+  riskScore: number
+  bullets: string[]
+}
+
+export interface GeminiExplanation {
+  summary: string
+  suggestion: string
+}
+
+export interface RankedRiskFile {
+  file: RepoFile
+  incomingCount: number
+  outgoingCount: number
+  loc: number | null
+  riskScore: number
+  riskLevel: RiskLevel
+}
+
+export interface LanguageBreakdownItem {
+  category: LanguageCategory
+  label: string
+  color: string
+  count: number
+  percent: number
+}
+
+export interface RepoInsightReport {
+  topHubFiles: RankedRiskFile[]
+  languageBreakdown: LanguageBreakdownItem[]
+  totalDistricts: number
+  totalEdges: number
+  scannedCount: number
+  mostImported: RankedRiskFile | null
+}

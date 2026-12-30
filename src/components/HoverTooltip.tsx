@@ -11,7 +11,6 @@ export function HoverTooltip({ hover }: HoverTooltipProps) {
   const { building, screenX, screenY } = hover
   const { file, district } = building
 
-  // Keep tooltip safely inside viewport edges
   const tooltipWidth = 280
   const tooltipHeight = 84
   const offset = 16

@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Camera,
   Crosshair,
+  Flame,
   Info,
   KeyRound,
+  Layers,
   Loader2,
   Network,
+  Orbit,
+  Palette,
   Radar,
   RotateCcw,
   X,
@@ -26,20 +31,30 @@ import {
   getScannableFiles,
   scanRepositoryDependencies,
 } from './lib/importParser'
+import {
+  buildRepoReport,
+  getSavedGeminiKey,
+  saveGeminiKey,
+} from './lib/architect'
 import type {
   ArcViewMode,
   BuildingNode,
+  CityColorMode,
   DependencyGraph,
+  DistrictNode,
   HoverInfo,
   ParsedFileAnalysis,
   RepoData,
   ScanProgress,
 } from './types/repo'
 import { CityScene } from './components/CityScene'
+import type { CameraFocusRequest } from './components/CityScene'
 import { TopBar } from './components/TopBar'
 import { Legend } from './components/Legend'
 import { FileInspector } from './components/FileInspector'
 import { HoverTooltip } from './components/HoverTooltip'
+import { CommandPalette } from './components/CommandPalette'
+import { RepoInsightsModal } from './components/RepoInsightsModal'
 
 interface BannerError {
   message: string
@@ -52,16 +67,21 @@ export function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<BannerError | null>(null)
   const [token, setToken] = useState<string>(() => getSavedToken())
+  const [geminiKey, setGeminiKey] = useState<string>(() => getSavedGeminiKey())
+  const [settingsOpenSignal, setSettingsOpenSignal] = useState(0)
 
   const [hover, setHover] = useState<HoverInfo | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [focusTarget, setFocusTarget] = useState<{ building: BuildingNode; nonce: number } | null>(
-    null,
-  )
+  const [focusTarget, setFocusTarget] = useState<CameraFocusRequest>(null)
   const [resetNonce, setResetNonce] = useState(0)
-  const [arcViewMode, setArcViewMode] = useState<ArcViewMode>('focus')
+  const [snapshotNonce, setSnapshotNonce] = useState(0)
 
-  // Dependency graph initialized synchronously for the bundled Demo Repo
+  const [arcViewMode, setArcViewMode] = useState<ArcViewMode>('focus')
+  const [colorMode, setColorMode] = useState<CityColorMode>('language')
+  const [autoOrbit, setAutoOrbit] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [insightsOpen, setInsightsOpen] = useState(false)
+
   const [graph, setGraph] = useState<DependencyGraph>(() =>
     buildDemoDependencyGraph(DEMO_REPO.files),
   )
@@ -74,6 +94,11 @@ export function App() {
 
   const layout = useMemo(() => buildCityLayout(repoData.files), [repoData.files])
   const knownPaths = useMemo(() => new Set(repoData.files.map((f) => f.path)), [repoData.files])
+
+  const repoReport = useMemo(
+    () => buildRepoReport(repoData.files, graph, layout.districts),
+    [repoData.files, graph, layout.districts],
+  )
 
   const selectedBuilding = useMemo(
     () => (selectedId ? layout.buildings.find((b) => b.id === selectedId) ?? null : null),
@@ -163,6 +188,12 @@ export function App() {
     setToken(trimmed)
   }, [])
 
+  const handleSaveGeminiKey = useCallback((nextKey: string) => {
+    const trimmed = nextKey.trim()
+    saveGeminiKey(trimmed)
+    setGeminiKey(trimmed)
+  }, [])
+
   const handleLoadDemo = useCallback(() => {
     abortActiveScan()
     setError(null)
@@ -196,7 +227,6 @@ export function App() {
         setSelectedId(null)
         setFocusTarget(null)
         setResetNonce((n) => n + 1)
-        // Automatically kick off lightweight background Blast Radius scan (up to 60 files)
         void runDependencyScan(fetched)
       } catch (err) {
         if (err instanceof GitHubError) {
@@ -221,25 +251,36 @@ export function App() {
       setSelectedId(null)
       return
     }
+    setAutoOrbit(false)
     setSelectedId(building.id)
-    setFocusTarget({ building, nonce: Date.now() })
+    setFocusTarget({ kind: 'building', building, nonce: Date.now() })
   }, [])
 
   const handleSelectPath = useCallback(
     (path: string) => {
       const target = layout.buildings.find((b) => b.id === path)
       if (!target) return
+      setAutoOrbit(false)
       setSelectedId(target.id)
-      setFocusTarget({ building: target, nonce: Date.now() })
+      setFocusTarget({ kind: 'building', building: target, nonce: Date.now() })
     },
     [layout.buildings],
   )
+
+  const handleSelectDistrict = useCallback((district: DistrictNode) => {
+    setAutoOrbit(false)
+    setSelectedId(null)
+    setFocusTarget({ kind: 'district', district, nonce: Date.now() })
+  }, [])
 
   const handleFileAnalyzed = useCallback((analysis: ParsedFileAnalysis) => {
     setGraph((prev) => {
       if (prev.analyses[analysis.path]) return prev
       const nextAnalyses = { ...prev.analyses, [analysis.path]: analysis }
-      return assembleDependencyGraph(nextAnalyses, Math.max(prev.scannableTotal, Object.keys(nextAnalyses).length))
+      return assembleDependencyGraph(
+        nextAnalyses,
+        Math.max(prev.scannableTotal, Object.keys(nextAnalyses).length),
+      )
     })
   }, [])
 
@@ -248,23 +289,36 @@ export function App() {
     setResetNonce((n) => n + 1)
   }, [])
 
+  // Keyboard shortcuts: Ctrl/Cmd+K palette, Escape close, R reset camera
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setInsightsOpen(false)
+        setPaletteOpen((prev) => !prev)
+        return
+      }
+
       const target = e.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+
       if (e.key === 'Escape') {
-        setSelectedId(null)
+        if (paletteOpen) setPaletteOpen(false)
+        else if (insightsOpen) setInsightsOpen(false)
+        else setSelectedId(null)
       } else if (e.key === 'r' || e.key === 'R') {
         handleResetCamera()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleResetCamera])
+  }, [paletteOpen, insightsOpen, handleResetCamera])
 
   const repoKey = `${repoData.meta.isDemo ? 'demo' : 'gh'}-${repoData.meta.fullName}-${repoData.meta.defaultBranch}`
   const scanPercent =
-    scanProgress.total > 0 ? Math.min(100, Math.round((scanProgress.completed / scanProgress.total) * 100)) : 0
+    scanProgress.total > 0
+      ? Math.min(100, Math.round((scanProgress.completed / scanProgress.total) * 100))
+      : 0
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#090d16] text-slate-100">
@@ -273,11 +327,15 @@ export function App() {
         layout={layout}
         graph={graph}
         repoKey={repoKey}
+        repoSlug={repoData.meta.fullName}
+        colorMode={colorMode}
         hoveredId={hover?.building.id ?? null}
         selectedId={selectedId}
         arcViewMode={arcViewMode}
+        autoOrbit={autoOrbit}
         focusTarget={focusTarget}
         resetNonce={resetNonce}
+        snapshotNonce={snapshotNonce}
         onHover={setHover}
         onSelect={handleSelectBuilding}
       />
@@ -288,14 +346,25 @@ export function App() {
         inputValue={inputValue}
         loading={loading}
         token={token}
+        geminiKey={geminiKey}
+        settingsOpenSignal={settingsOpenSignal}
         onInputChange={setInputValue}
         onSubmitRepo={handleSubmitRepo}
         onSelectDemo={handleLoadDemo}
         onSaveToken={handleSaveToken}
+        onSaveGeminiKey={handleSaveGeminiKey}
+        onOpenPalette={() => {
+          setInsightsOpen(false)
+          setPaletteOpen(true)
+        }}
+        onOpenInsights={() => {
+          setPaletteOpen(false)
+          setInsightsOpen(true)
+        }}
       />
 
       {/* Contextual Error / Rate-limit Banner & Cap Notices */}
-      <div className="pointer-events-none fixed inset-x-0 top-[116px] z-20 flex flex-col items-center gap-2 px-4 lg:top-[76px]">
+      <div className="pointer-events-none fixed inset-x-0 top-[116px] z-20 flex flex-col items-center gap-2 px-4 xl:top-[76px]">
         {error && (
           <div className="pointer-events-auto flex w-full max-w-[680px] items-start gap-2.5 rounded-xl border border-rose-400/35 bg-rose-950/80 px-3.5 py-2.5 text-xs text-rose-100 shadow-lg backdrop-blur-md">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
@@ -303,10 +372,14 @@ export function App() {
               <p>{error.message}</p>
               {error.isRateLimit && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 text-[11px] text-rose-200/90">
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpenSignal((n) => n + 1)}
+                    className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-rose-100 transition hover:bg-white/20"
+                  >
                     <KeyRound className="h-3 w-3" />
-                    Click <strong>Token</strong> in the top bar to add a free GitHub PAT
-                  </span>
+                    Add GitHub Token in Settings
+                  </button>
                   <button
                     type="button"
                     onClick={handleLoadDemo}
@@ -342,9 +415,10 @@ export function App() {
         {!error && !repoData.wasCapped && !repoData.isTruncatedByGitHub && repoData.meta.isDemo && (
           <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-emerald-400/25 bg-emerald-950/55 px-3 py-1 text-[11px] text-emerald-200 backdrop-blur-md">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Offline Demo City — <span className="font-mono text-emerald-100">{repoData.meta.fullName}</span>
+            Offline Demo City —{' '}
+            <span className="font-mono text-emerald-100">{repoData.meta.fullName}</span>
             <span className="hidden text-emerald-300/70 sm:inline">
-              · {graph.edges.length} live dependency arcs ready
+              · {graph.edges.length} dependency arcs ready
             </span>
           </div>
         )}
@@ -360,23 +434,66 @@ export function App() {
         </div>
       )}
 
-      {/* Bottom-left Legend & Stats */}
-      <Legend layout={layout} />
+      {/* Bottom-left Dynamic Legend & Stats */}
+      <Legend layout={layout} graph={graph} colorMode={colorMode} />
 
-      {/* Bottom HUD Controls (Arc Mode, Blast Radius Scanner, Reset Camera) */}
+      {/* Bottom HUD Controls: View Modes, Arc Toggle, Dependency Scanner, Camera Tools */}
       <div
-        className={`pointer-events-auto fixed bottom-4 z-20 flex flex-wrap items-center justify-end gap-2 transition-all ${
-          selectedBuilding ? 'right-[416px] hidden md:flex' : 'right-4'
+        className={`pointer-events-auto fixed bottom-4 z-20 flex max-w-[calc(100vw-320px)] flex-wrap items-center justify-end gap-2 transition-all ${
+          selectedBuilding ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
         }`}
       >
+        {/* View Mode Switcher: Language | Risk Heatmap | Districts */}
+        <div className="flex items-center rounded-xl glass-panel p-1 text-[11px] font-medium">
+          <button
+            type="button"
+            onClick={() => setColorMode('language')}
+            className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+              colorMode === 'language'
+                ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+            title="Color buildings by file extension"
+          >
+            <Palette className="h-3 w-3" />
+            Language
+          </button>
+          <button
+            type="button"
+            onClick={() => setColorMode('risk')}
+            className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+              colorMode === 'risk'
+                ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+            title="Risk Heatmap: incoming dependents × 3 + log(size)"
+          >
+            <Flame className="h-3 w-3" />
+            Risk
+          </button>
+          <button
+            type="button"
+            onClick={() => setColorMode('districts')}
+            className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+              colorMode === 'districts'
+                ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+            title="Color each top-level folder district distinctly"
+          >
+            <Layers className="h-3 w-3" />
+            Districts
+          </button>
+        </div>
+
         {/* Dependency Scan Pill / Button */}
         {scanProgress.status === 'scanning' ? (
-          <div className="flex items-center gap-2.5 rounded-xl glass-panel px-3 py-2 text-[11px] text-sky-200">
+          <div className="flex items-center gap-2 rounded-xl glass-panel px-3 py-2 text-[11px] text-sky-200">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
             <span className="font-mono">
-              Scanning {scanProgress.completed}/{scanProgress.total}
+              {scanProgress.completed}/{scanProgress.total}
             </span>
-            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-white/10">
+            <div className="h-1.5 w-14 overflow-hidden rounded-full bg-white/10">
               <div
                 className="h-full rounded-full bg-sky-400 transition-all duration-150"
                 style={{ width: `${scanPercent}%` }}
@@ -387,7 +504,7 @@ export function App() {
           <button
             type="button"
             onClick={() => void runDependencyScan(repoData)}
-            className="flex items-center gap-1.5 rounded-xl glass-panel px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-amber-400/40 hover:text-white"
+            className="flex items-center gap-1.5 rounded-xl glass-panel px-2.5 py-2 text-xs font-medium text-slate-200 transition hover:border-amber-400/40 hover:text-white"
             title={
               repoData.meta.isDemo
                 ? 'Demo dependency graph is built offline'
@@ -399,69 +516,114 @@ export function App() {
                 graph.edges.length > 0 ? 'text-emerald-400' : 'text-amber-400'
               }`}
             />
-            {graph.scannedCount > 0 ? (
-              <span className="font-mono text-[11px]">
-                {graph.edges.length} links
-                <span className="ml-1 hidden text-slate-400 xl:inline">
-                  ({graph.scannedCount} scanned)
-                </span>
-              </span>
-            ) : (
-              'Scan Dependencies'
-            )}
+            <span className="font-mono text-[11px]">
+              {graph.scannedCount > 0 ? `${graph.edges.length} links` : 'Scan'}
+            </span>
           </button>
         )}
 
-        {/* Focus Selected vs Show All Roads Toggle */}
+        {/* Focus Selected vs Show All Roads */}
         <div className="flex items-center rounded-xl glass-panel p-1 text-[11px] font-medium">
           <button
             type="button"
             onClick={() => setArcViewMode('focus')}
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 transition ${
               arcViewMode === 'focus'
                 ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
+            title="Show dependency arcs for the selected building"
           >
             <Crosshair className="h-3 w-3" />
-            Focus Selected
+            <span className="hidden xl:inline">Focus</span>
           </button>
           <button
             type="button"
             onClick={() => setArcViewMode('all')}
-            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 transition ${
               arcViewMode === 'all'
                 ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/40'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
+            title="Show low-opacity city-wide dependency roads"
           >
             <Network className="h-3 w-3" />
-            Show All Roads
+            <span className="hidden xl:inline">All Roads</span>
           </button>
         </div>
 
-        {/* Reset Camera Button */}
-        <button
-          type="button"
-          onClick={handleResetCamera}
-          className="flex items-center gap-1.5 rounded-xl glass-panel px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-400/40 hover:text-white"
-          title="Reset camera overview (R)"
-        >
-          <RotateCcw className="h-3.5 w-3.5 text-sky-400" />
-          Reset
-        </button>
+        {/* Camera Polish Buttons: Auto-Orbit, Snapshot PNG, Reset */}
+        <div className="flex items-center gap-1 rounded-xl glass-panel p-1">
+          <button
+            type="button"
+            onClick={() => setAutoOrbit((prev) => !prev)}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+              autoOrbit
+                ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                : 'text-slate-300 hover:bg-white/10 hover:text-white'
+            }`}
+            title={autoOrbit ? 'Stop Auto-Orbit' : 'Gentle Auto-Orbit turntable'}
+            aria-label="Toggle auto-orbit"
+          >
+            <Orbit className={`h-3.5 w-3.5 ${autoOrbit ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSnapshotNonce((n) => n + 1)}
+            className="flex items-center gap-1 rounded-lg px-2 py-1 text-slate-300 transition hover:bg-white/10 hover:text-white"
+            title="Download Snapshot PNG"
+            aria-label="Download snapshot PNG"
+          >
+            <Camera className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleResetCamera}
+            className="flex items-center gap-1 rounded-lg px-2 py-1 text-slate-300 transition hover:bg-white/10 hover:text-white"
+            title="Reset camera overview (R)"
+            aria-label="Reset camera"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-sky-400" />
+          </button>
+        </div>
       </div>
 
-      {/* Right-side Upgraded File Inspector Drawer */}
+      {/* Right-side File Inspector Drawer */}
       <FileInspector
         building={selectedBuilding}
         repoMeta={repoData.meta}
+        repoKey={repoKey}
+        geminiKey={geminiKey}
         knownPaths={knownPaths}
         graph={graph}
         onClose={() => setSelectedId(null)}
         onSelectPath={handleSelectPath}
-        onFocusBuilding={(b) => setFocusTarget({ building: b, nonce: Date.now() })}
+        onFocusBuilding={(b) => {
+          setAutoOrbit(false)
+          setFocusTarget({ kind: 'building', building: b, nonce: Date.now() })
+        }}
+        onOpenSettings={() => setSettingsOpenSignal((n) => n + 1)}
         onFileAnalyzed={handleFileAnalyzed}
+      />
+
+      {/* Command Palette (Ctrl+K / Cmd+K) */}
+      <CommandPalette
+        open={paletteOpen}
+        files={repoData.files}
+        districts={layout.districts}
+        graph={graph}
+        onClose={() => setPaletteOpen(false)}
+        onSelectFile={handleSelectPath}
+        onSelectDistrict={handleSelectDistrict}
+      />
+
+      {/* Repo Architecture Report Modal */}
+      <RepoInsightsModal
+        open={insightsOpen}
+        repoMeta={repoData.meta}
+        report={repoReport}
+        onClose={() => setInsightsOpen(false)}
+        onSelectFile={handleSelectPath}
       />
 
       {/* Hover Tooltip */}

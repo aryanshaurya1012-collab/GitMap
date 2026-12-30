@@ -7,12 +7,18 @@ import * as THREE from 'three'
 import type {
   ArcViewMode,
   BuildingNode,
+  CityColorMode,
   CityLayout,
   DependencyGraph,
   DistrictNode,
   HoverInfo,
 } from '../types/repo'
 import { LANGUAGE_PALETTE } from '../lib/format'
+import {
+  buildDistrictColorMap,
+  computeFileRiskScore,
+  riskScoreToColor,
+} from '../lib/architect'
 import { DependencyArcs, INCOMING_COLOR, OUTGOING_COLOR } from './DependencyArcs'
 
 const PAD_HEIGHT = 0.22
@@ -69,10 +75,18 @@ function createDistrictLabelTexture(
   return texture
 }
 
-function DistrictPad({ district }: { district: DistrictNode }) {
+function DistrictPad({
+  district,
+  accentColor,
+  emphasizeBorder,
+}: {
+  district: DistrictNode
+  accentColor: string
+  emphasizeBorder: boolean
+}) {
   const labelTexture = useMemo(
-    () => createDistrictLabelTexture(district.name, district.fileCount, district.accentColor),
-    [district.name, district.fileCount, district.accentColor],
+    () => createDistrictLabelTexture(district.name, district.fileCount, accentColor),
+    [district.name, district.fileCount, accentColor],
   )
 
   useEffect(() => {
@@ -101,7 +115,11 @@ function DistrictPad({ district }: { district: DistrictNode }) {
         scale={[district.width + 0.01, PAD_HEIGHT + 0.01, district.depth + 0.01]}
         geometry={SHARED_EDGES_GEOMETRY}
       >
-        <lineBasicMaterial color={district.dominantColor} transparent opacity={0.42} />
+        <lineBasicMaterial
+          color={accentColor}
+          transparent
+          opacity={emphasizeBorder ? 0.85 : 0.42}
+        />
       </lineSegments>
 
       <mesh position={[district.x, PAD_HEIGHT + 0.01, labelZ]} rotation={[-Math.PI / 2, 0, 0]}>
@@ -114,6 +132,7 @@ function DistrictPad({ district }: { district: DistrictNode }) {
 
 interface InstancedGroupProps {
   buildings: BuildingNode[]
+  displayColorMap: Map<string, string>
   hoveredId: string | null
   selectedId: string | null
   outgoingSet: Set<string>
@@ -125,6 +144,7 @@ interface InstancedGroupProps {
 
 function InstancedBuildingGroup({
   buildings,
+  displayColorMap,
   hoveredId,
   selectedId,
   outgoingSet,
@@ -179,25 +199,26 @@ function InstancedBuildingGroup({
       const isOutgoing = outgoingSet.has(b.id)
       const isIncoming = incomingSet.has(b.id)
 
-      tempColor.set(b.color)
+      const baseHex = displayColorMap.get(b.id) ?? b.color
+      tempColor.set(baseHex)
       if (dimmed && !isHovered) {
         tempColor.lerp(dimTint, 0.72)
       } else if (isSelected) {
-        tempColor.lerp(whiteColor, 0.42)
+        tempColor.lerp(whiteColor, 0.4)
       } else if (isIncoming) {
-        tempColor.lerp(inTint, 0.42)
+        tempColor.lerp(inTint, 0.35)
       } else if (isOutgoing) {
-        tempColor.lerp(outTint, 0.36)
+        tempColor.lerp(outTint, 0.3)
       } else if (isHovered) {
         tempColor.lerp(whiteColor, 0.28)
       }
       body.setColorAt(i, tempColor)
 
-      tempColor.set(LANGUAGE_PALETTE[b.file.category].emissive)
+      tempColor.set(baseHex).lerp(whiteColor, 0.28)
       if (dimmed && !isHovered) {
         tempColor.lerp(dimTint, 0.8)
       } else if (isSelected) {
-        tempColor.lerp(whiteColor, 0.6)
+        tempColor.lerp(whiteColor, 0.55)
       } else if (isIncoming) {
         tempColor.copy(inTint).lerp(whiteColor, 0.25)
       } else if (isOutgoing) {
@@ -212,6 +233,7 @@ function InstancedBuildingGroup({
     if (roof.instanceColor) roof.instanceColor.needsUpdate = true
   }, [
     buildings,
+    displayColorMap,
     hoveredId,
     selectedId,
     outgoingSet,
@@ -295,6 +317,7 @@ function InstancedBuildingGroup({
 interface BuildingsLayerProps {
   buildings: BuildingNode[]
   graph: DependencyGraph
+  displayColorMap: Map<string, string>
   hoveredId: string | null
   selectedId: string | null
   onHover: (info: HoverInfo | null) => void
@@ -304,6 +327,7 @@ interface BuildingsLayerProps {
 function BuildingsLayer({
   buildings,
   graph,
+  displayColorMap,
   hoveredId,
   selectedId,
   onHover,
@@ -363,7 +387,6 @@ function BuildingsLayer({
     const items: Array<{ building: BuildingNode; color: string }> = []
     for (const b of activeBuildings) {
       if (b.id === selectedId) continue
-      // Prioritize amber ring if a building is both importing and imported (blast radius)
       if (incomingSet.has(b.id)) {
         items.push({ building: b, color: INCOMING_COLOR })
       } else if (outgoingSet.has(b.id)) {
@@ -375,9 +398,9 @@ function BuildingsLayer({
 
   return (
     <group>
-      {/* Dimmed unrelated buildings when a file is selected */}
       <InstancedBuildingGroup
         buildings={dimmedBuildings}
+        displayColorMap={displayColorMap}
         hoveredId={hoveredId}
         selectedId={selectedId}
         outgoingSet={outgoingSet}
@@ -387,9 +410,9 @@ function BuildingsLayer({
         onSelect={onSelect}
       />
 
-      {/* Active bright buildings (all buildings when nothing selected, or selected + connected) */}
       <InstancedBuildingGroup
         buildings={activeBuildings}
+        displayColorMap={displayColorMap}
         hoveredId={hoveredId}
         selectedId={selectedId}
         outgoingSet={outgoingSet}
@@ -399,7 +422,6 @@ function BuildingsLayer({
         onSelect={onSelect}
       />
 
-      {/* Connected building ground rings */}
       {connectedHighlights.map(({ building, color }) => {
         const ringRadius = Math.max(building.width, building.depth) * 0.82
         return (
@@ -430,14 +452,23 @@ function BuildingsLayer({
         )
       })}
 
-      {hoveredBuilding && <HoverHighlight building={hoveredBuilding} />}
-      {selectedBuilding && <SelectedHighlight building={selectedBuilding} />}
+      {hoveredBuilding && (
+        <HoverHighlight
+          building={hoveredBuilding}
+          color={displayColorMap.get(hoveredBuilding.id) ?? LANGUAGE_PALETTE[hoveredBuilding.file.category].emissive}
+        />
+      )}
+      {selectedBuilding && (
+        <SelectedHighlight
+          building={selectedBuilding}
+          color={displayColorMap.get(selectedBuilding.id) ?? LANGUAGE_PALETTE[selectedBuilding.file.category].emissive}
+        />
+      )}
     </group>
   )
 }
 
-function HoverHighlight({ building }: { building: BuildingNode }) {
-  const emissive = LANGUAGE_PALETTE[building.file.category].emissive
+function HoverHighlight({ building, color }: { building: BuildingNode; color: string }) {
   const centerY = PAD_HEIGHT + building.height / 2
 
   return (
@@ -449,8 +480,8 @@ function HoverHighlight({ building }: { building: BuildingNode }) {
         raycast={() => null}
       >
         <meshStandardMaterial
-          color={emissive}
-          emissive={emissive}
+          color={color}
+          emissive={color}
           emissiveIntensity={1.15}
           transparent
           opacity={0.26}
@@ -469,10 +500,9 @@ function HoverHighlight({ building }: { building: BuildingNode }) {
   )
 }
 
-function SelectedHighlight({ building }: { building: BuildingNode }) {
+function SelectedHighlight({ building, color }: { building: BuildingNode; color: string }) {
   const ringRef = useRef<THREE.Mesh | null>(null)
   const beaconRef = useRef<THREE.Mesh | null>(null)
-  const emissive = LANGUAGE_PALETTE[building.file.category].emissive
   const centerY = PAD_HEIGHT + building.height / 2
 
   useFrame(({ clock }) => {
@@ -509,7 +539,7 @@ function SelectedHighlight({ building }: { building: BuildingNode }) {
       >
         <meshStandardMaterial
           color="#f8fafc"
-          emissive={emissive}
+          emissive={color}
           emissiveIntensity={1.5}
           toneMapped={false}
         />
@@ -543,14 +573,20 @@ interface CameraAnim {
   duration: number
 }
 
+export type CameraFocusRequest =
+  | { kind: 'building'; building: BuildingNode; nonce: number }
+  | { kind: 'district'; district: DistrictNode; nonce: number }
+  | null
+
 interface CameraRigProps {
   layout: CityLayout
-  focusTarget: { building: BuildingNode; nonce: number } | null
+  focusTarget: CameraFocusRequest
   resetNonce: number
   repoKey: string
+  autoOrbit: boolean
 }
 
-function CameraRig({ layout, focusTarget, resetNonce, repoKey }: CameraRigProps) {
+function CameraRig({ layout, focusTarget, resetNonce, repoKey, autoOrbit }: CameraRigProps) {
   const { camera } = useThree()
   const controlsRef = useRef<OrbitControlsImpl | null>(null)
   const animRef = useRef<CameraAnim | null>(null)
@@ -587,18 +623,28 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey }: CameraRigProps)
 
   useEffect(() => {
     if (!focusTarget) return
-    const b = focusTarget.building
-    const targetY = PAD_HEIGHT + b.height * 0.55
-    const dist = Math.max(9.5, Math.min(24, b.height * 1.35 + 8.5))
-    startTransition(
-      new THREE.Vector3(b.x + dist * 0.72, targetY + dist * 0.62, b.z + dist * 0.85),
-      new THREE.Vector3(b.x, targetY, b.z),
-      FLY_DURATION_SECONDS,
-    )
+    if (focusTarget.kind === 'building') {
+      const b = focusTarget.building
+      const targetY = PAD_HEIGHT + b.height * 0.55
+      const dist = Math.max(9.5, Math.min(24, b.height * 1.35 + 8.5))
+      startTransition(
+        new THREE.Vector3(b.x + dist * 0.72, targetY + dist * 0.62, b.z + dist * 0.85),
+        new THREE.Vector3(b.x, targetY, b.z),
+        FLY_DURATION_SECONDS,
+      )
+    } else {
+      const d = focusTarget.district
+      const span = Math.max(d.width, d.depth, 8)
+      const dist = span * 1.45
+      startTransition(
+        new THREE.Vector3(d.x + dist * 0.7, dist * 0.8, d.z + dist * 0.85),
+        new THREE.Vector3(d.x, 1.2, d.z),
+        FLY_DURATION_SECONDS,
+      )
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusTarget])
 
-  // Immediately yield control back to the user if they drag/zoom
   useEffect(() => {
     const controls = controlsRef.current
     if (!controls) return
@@ -618,7 +664,6 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey }: CameraRigProps)
 
     anim.elapsed += Math.min(delta, 0.05)
     const rawT = Math.min(1, anim.elapsed / anim.duration)
-    // Smooth cubic ease-out (~0.62s)
     const eased = 1 - Math.pow(1 - rawT, 3)
 
     camera.position.lerpVectors(anim.startPos, anim.endPos, eased)
@@ -636,6 +681,8 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey }: CameraRigProps)
       makeDefault
       enableDamping
       dampingFactor={0.06}
+      autoRotate={autoOrbit}
+      autoRotateSpeed={0.65}
       minDistance={3}
       maxDistance={Math.max(120, layout.bounds.radius * 4.2)}
       maxPolarAngle={Math.PI / 2 - 0.04}
@@ -644,15 +691,44 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey }: CameraRigProps)
   )
 }
 
+function SnapshotExporter({
+  snapshotNonce,
+  repoSlug,
+}: {
+  snapshotNonce: number
+  repoSlug: string
+}) {
+  const { gl, scene, camera } = useThree()
+  const handledRef = useRef(0)
+
+  useEffect(() => {
+    if (snapshotNonce === 0 || snapshotNonce === handledRef.current) return
+    handledRef.current = snapshotNonce
+    gl.render(scene, camera)
+    const dataUrl = gl.domElement.toDataURL('image/png')
+    const safeName = repoSlug.toLowerCase().replace(/[^a-z0-9-_]+/g, '-')
+    const link = document.createElement('a')
+    link.download = `gitmap-${safeName}.png`
+    link.href = dataUrl
+    link.click()
+  }, [snapshotNonce, repoSlug, gl, scene, camera])
+
+  return null
+}
+
 interface CitySceneProps {
   layout: CityLayout
   graph: DependencyGraph
   repoKey: string
+  repoSlug: string
+  colorMode: CityColorMode
   hoveredId: string | null
   selectedId: string | null
   arcViewMode: ArcViewMode
-  focusTarget: { building: BuildingNode; nonce: number } | null
+  autoOrbit: boolean
+  focusTarget: CameraFocusRequest
   resetNonce: number
+  snapshotNonce: number
   onHover: (info: HoverInfo | null) => void
   onSelect: (building: BuildingNode | null) => void
 }
@@ -661,15 +737,62 @@ export function CityScene({
   layout,
   graph,
   repoKey,
+  repoSlug,
+  colorMode,
   hoveredId,
   selectedId,
   arcViewMode,
+  autoOrbit,
   focusTarget,
   resetNonce,
+  snapshotNonce,
   onHover,
   onSelect,
 }: CitySceneProps) {
   const { bounds } = layout
+
+  const districtColorMap = useMemo(
+    () => buildDistrictColorMap(layout.districts),
+    [layout.districts],
+  )
+
+  const displayColorMap = useMemo(() => {
+    const map = new Map<string, string>()
+
+    if (colorMode === 'language') {
+      for (const b of layout.buildings) {
+        map.set(b.id, b.color)
+      }
+      return map
+    }
+
+    if (colorMode === 'districts') {
+      for (const b of layout.buildings) {
+        map.set(b.id, districtColorMap.get(b.district) ?? b.color)
+      }
+      return map
+    }
+
+    // Risk Heatmap mode: cool teal -> amber -> crimson based on incoming dependents * 3 + log(size)
+    let minScore = Infinity
+    let maxScore = -Infinity
+    const scores: Array<[string, number]> = []
+
+    for (const b of layout.buildings) {
+      const incoming = graph.importedBy[b.id]?.length ?? 0
+      const score = computeFileRiskScore(b.file, incoming)
+      if (score < minScore) minScore = score
+      if (score > maxScore) maxScore = score
+      scores.push([b.id, score])
+    }
+
+    const span = Math.max(1.5, maxScore - minScore)
+    for (const [id, score] of scores) {
+      map.set(id, riskScoreToColor((score - minScore) / span))
+    }
+    return map
+  }, [colorMode, layout.buildings, districtColorMap, graph.importedBy])
+
   const initialPos = useMemo(() => {
     const r = Math.max(16, bounds.radius)
     return [r * 1.08, r * 0.92, r * 1.18] as [number, number, number]
@@ -683,6 +806,7 @@ export function CityScene({
         camera={{ fov: 42, near: 0.2, far: 900, position: initialPos }}
         gl={{
           antialias: true,
+          preserveDrawingBuffer: true,
           toneMapping: THREE.ACESFilmicToneMapping,
           toneMappingExposure: 1.08,
         }}
@@ -744,13 +868,25 @@ export function CityScene({
           infiniteGrid
         />
 
-        {layout.districts.map((district) => (
-          <DistrictPad key={`${repoKey}-${district.name}`} district={district} />
-        ))}
+        {layout.districts.map((district) => {
+          const accentColor =
+            colorMode === 'districts'
+              ? districtColorMap.get(district.name) ?? district.dominantColor
+              : district.dominantColor
+          return (
+            <DistrictPad
+              key={`${repoKey}-${district.name}`}
+              district={district}
+              accentColor={accentColor}
+              emphasizeBorder={colorMode === 'districts'}
+            />
+          )
+        })}
 
         <BuildingsLayer
           buildings={layout.buildings}
           graph={graph}
+          displayColorMap={displayColorMap}
           hoveredId={hoveredId}
           selectedId={selectedId}
           onHover={onHover}
@@ -769,7 +905,10 @@ export function CityScene({
           focusTarget={focusTarget}
           resetNonce={resetNonce}
           repoKey={repoKey}
+          autoOrbit={autoOrbit}
         />
+
+        <SnapshotExporter snapshotNonce={snapshotNonce} repoSlug={repoSlug} />
       </Canvas>
     </div>
   )

@@ -12,33 +12,46 @@ import {
   Folder,
   HardDrive,
   Layers,
+  Lightbulb,
   Loader2,
   Package,
+  Settings2,
+  Sparkles,
   X,
 } from 'lucide-react'
 import type {
   BuildingNode,
   DependencyGraph,
   ExportKind,
+  GeminiExplanation,
   ParsedFileAnalysis,
   RepoMeta,
+  RiskLevel,
 } from '../types/repo'
 import { formatBytes } from '../lib/format'
 import { fetchFileContent, getCachedFileContent } from '../lib/fileContent'
 import { parseFileContent } from '../lib/importParser'
+import {
+  buildFileInsights,
+  explainFileWithGemini,
+  getCachedGeminiExplanation,
+} from '../lib/architect'
 
 interface FileInspectorProps {
   building: BuildingNode | null
   repoMeta: RepoMeta
+  repoKey: string
+  geminiKey: string
   knownPaths: Set<string>
   graph: DependencyGraph
   onClose: () => void
   onSelectPath: (path: string) => void
   onFocusBuilding: (building: BuildingNode) => void
+  onOpenSettings: () => void
   onFileAnalyzed?: (analysis: ParsedFileAnalysis) => void
 }
 
-type InspectorTab = 'overview' | 'code'
+type InspectorTab = 'overview' | 'code' | 'insights'
 
 const EXPORT_BADGE_STYLES: Record<ExportKind, string> = {
   default: 'border-amber-400/30 bg-amber-500/15 text-amber-200',
@@ -48,6 +61,12 @@ const EXPORT_BADGE_STYLES: Record<ExportKind, string> = {
   interface: 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200',
   type: 'border-teal-400/30 bg-teal-500/15 text-teal-200',
   enum: 'border-pink-400/30 bg-pink-500/15 text-pink-200',
+}
+
+const RISK_BADGE_STYLES: Record<RiskLevel, string> = {
+  High: 'border-rose-400/40 bg-rose-500/15 text-rose-200',
+  Medium: 'border-amber-400/40 bg-amber-500/15 text-amber-200',
+  Low: 'border-teal-400/40 bg-teal-500/15 text-teal-200',
 }
 
 interface Token {
@@ -236,11 +255,14 @@ function CodeViewer({ content, extension }: { content: string; extension: string
 export function FileInspector({
   building,
   repoMeta,
+  repoKey,
+  geminiKey,
   knownPaths,
   graph,
   onClose,
   onSelectPath,
   onFocusBuilding,
+  onOpenSettings,
   onFileAnalyzed,
 }: FileInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTab>('overview')
@@ -250,15 +272,23 @@ export function FileInspector({
     error: string | null
   }>({ key: '', content: null, error: null })
 
+  const [geminiState, setGeminiState] = useState<{
+    key: string
+    loading: boolean
+    result: GeminiExplanation | null
+    error: string | null
+  }>({ key: '', loading: false, result: null, error: null })
+
   const activePath = building?.id ?? ''
-  const requestKey = building ? `${repoMeta.isDemo ? 'demo' : 'gh'}:${repoMeta.fullName}@${repoMeta.defaultBranch}::${activePath}` : ''
+  const requestKey = building
+    ? `${repoMeta.isDemo ? 'demo' : 'gh'}:${repoMeta.fullName}@${repoMeta.defaultBranch}::${activePath}`
+    : ''
 
   const cachedContent = useMemo(
     () => (building ? getCachedFileContent(repoMeta, building.id) : null),
     [repoMeta, building],
   )
 
-  // Live raw fetch on selection (skipped cleanly if already in memory cache or demo repo)
   useEffect(() => {
     if (!building) return
     if (cachedContent !== null) return
@@ -284,7 +314,6 @@ export function FileInspector({
   const fetchError = cachedContent === null && fileState.key === requestKey ? fileState.error : null
   const isLoadingContent = Boolean(building) && cachedContent === null && fileState.key !== requestKey
 
-  // Ensure clicked file gets parsed locally immediately (even if it wasn't in the top-60 scan batch)
   const liveAnalysis = useMemo(() => {
     if (!building || content === null) return null
     return parseFileContent(building.id, content, knownPaths)
@@ -305,8 +334,34 @@ export function FileInspector({
   const incomingDependents = graph.importedBy[file.path] ?? []
   const pathSegments = file.path.split('/')
 
+  const insights = buildFileInsights(
+    file,
+    analysis,
+    incomingDependents.length,
+    outgoingImports.length,
+  )
+
+  const cachedGemini = getCachedGeminiExplanation(repoKey, file.path)
+  const activeGeminiResult =
+    cachedGemini ?? (geminiState.key === requestKey ? geminiState.result : null)
+  const activeGeminiLoading = geminiState.key === requestKey && geminiState.loading
+  const activeGeminiError = geminiState.key === requestKey ? geminiState.error : null
+
+  const handleExplainWithGemini = async () => {
+    if (!geminiKey.trim() || content === null) return
+    const currentKey = requestKey
+    setGeminiState({ key: currentKey, loading: true, result: null, error: null })
+    try {
+      const result = await explainFileWithGemini(geminiKey, repoKey, file.path, content)
+      setGeminiState({ key: currentKey, loading: false, result, error: null })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach Gemini API.'
+      setGeminiState({ key: currentKey, loading: false, result: null, error: msg })
+    }
+  }
+
   return (
-    <aside className="pointer-events-auto fixed bottom-4 right-4 top-[116px] z-30 flex w-[388px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl glass-panel lg:top-[84px]">
+    <aside className="pointer-events-auto fixed bottom-4 right-4 top-[116px] z-30 flex w-[392px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl glass-panel xl:top-[84px]">
       {/* Header */}
       <div className="flex items-start justify-between gap-2 border-b border-white/10 p-4">
         <div className="min-w-0 flex-1">
@@ -337,7 +392,7 @@ export function FileInspector({
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-white/10 px-3 pt-2">
+      <div className="flex border-b border-white/10 px-2 pt-2">
         <button
           type="button"
           onClick={() => setActiveTab('overview')}
@@ -346,9 +401,9 @@ export function FileInspector({
           }`}
         >
           <Flame className="h-3.5 w-3.5" />
-          Overview &amp; Blast Radius
+          Overview
           {incomingDependents.length > 0 && (
-            <span className="ml-0.5 rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+            <span className="rounded-full bg-amber-500/20 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-amber-300">
               {incomingDependents.length}
             </span>
           )}
@@ -369,10 +424,23 @@ export function FileInspector({
             <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-sky-400" />
           )}
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('insights')}
+          className={`relative flex items-center gap-1.5 px-3 pb-2.5 text-xs font-medium transition ${
+            activeTab === 'insights' ? 'text-indigo-300' : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          Insights
+          {activeTab === 'insights' && (
+            <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-indigo-400" />
+          )}
+        </button>
       </div>
 
       {/* Tab Body */}
-      {activeTab === 'overview' ? (
+      {activeTab === 'overview' && (
         <div className="custom-scrollbar flex-1 overflow-y-auto p-4">
           <div className="flex flex-col gap-4">
             {/* Breadcrumb path */}
@@ -494,13 +562,11 @@ export function FileInspector({
               </div>
             )}
 
-            {/* Clickable Incoming Dependents (Blast Radius) */}
+            {/* Dependents */}
             <div>
-              <div className="mb-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-amber-300/90">
-                <span className="flex items-center gap-1.5">
-                  <ArrowDownLeft className="h-3.5 w-3.5" />
-                  Dependents / Blast Radius ({incomingDependents.length})
-                </span>
+              <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300/90">
+                <ArrowDownLeft className="h-3.5 w-3.5" />
+                Dependents / Blast Radius ({incomingDependents.length})
               </div>
               {incomingDependents.length === 0 ? (
                 <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-[11px] text-slate-500">
@@ -527,7 +593,7 @@ export function FileInspector({
               )}
             </div>
 
-            {/* Clickable Outgoing Imports */}
+            {/* Imports */}
             <div>
               <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-sky-300/90">
                 <ArrowUpRight className="h-3.5 w-3.5" />
@@ -581,7 +647,9 @@ export function FileInspector({
             </div>
           </div>
         </div>
-      ) : (
+      )}
+
+      {activeTab === 'code' && (
         <div className="flex min-h-0 flex-1 flex-col">
           {isLoadingContent ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-xs text-slate-400">
@@ -600,6 +668,128 @@ export function FileInspector({
               No source preview available for this file.
             </div>
           )}
+        </div>
+      )}
+
+      {activeTab === 'insights' && (
+        <div className="custom-scrollbar flex-1 overflow-y-auto p-4">
+          <div className="flex flex-col gap-4">
+            {/* Role & Change Risk Header Card */}
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Architectural Role
+                  </div>
+                  <div className="mt-1 text-sm font-semibold text-slate-100">{insights.role}</div>
+                </div>
+                <div className="text-right">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wide ${RISK_BADGE_STYLES[insights.riskLevel]}`}
+                  >
+                    <Flame className="h-3 w-3" />
+                    {insights.riskLevel} Risk
+                  </span>
+                  <div className="mt-1 font-mono text-[10px] text-slate-500">
+                    score {insights.riskScore.toFixed(1)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Zero-key Instant Structural Summary */}
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
+              <div className="mb-2 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                <Lightbulb className="h-3.5 w-3.5 text-amber-300" />
+                Instant Structural Summary
+              </div>
+              <ul className="flex flex-col gap-2 text-xs leading-relaxed text-slate-300">
+                {insights.bullets.map((bullet, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400/80" />
+                    <span>{bullet}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Optional Gemini AI Explain Card */}
+            <div className="rounded-xl border border-indigo-400/25 bg-indigo-500/[0.06] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-indigo-200">
+                  <Sparkles className="h-3.5 w-3.5 text-indigo-300" />
+                  Explain with Gemini
+                </span>
+                {geminiKey.trim() && (
+                  <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[9.5px] font-medium text-indigo-200">
+                    Ready
+                  </span>
+                )}
+              </div>
+
+              {!geminiKey.trim() ? (
+                <div className="mt-2.5 flex flex-col gap-2.5 text-[11.5px] leading-relaxed text-slate-300">
+                  <p>
+                    Add an optional free Gemini API key in Settings to generate a plain-English
+                    explanation and refactoring suggestion for this file.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    className="flex items-center justify-center gap-1.5 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-medium text-indigo-100 transition hover:bg-indigo-500/25"
+                  >
+                    <Settings2 className="h-3.5 w-3.5" />
+                    Open Settings to Add Key
+                  </button>
+                </div>
+              ) : activeGeminiResult ? (
+                <div className="mt-3 flex flex-col gap-3 text-xs leading-relaxed">
+                  <div>
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-indigo-300/80">
+                      Summary
+                    </div>
+                    <p className="text-slate-200">{activeGeminiResult.summary}</p>
+                  </div>
+                  <div className="rounded-lg border border-emerald-400/20 bg-emerald-500/[0.08] p-2.5">
+                    <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                      Refactoring Suggestion
+                    </div>
+                    <p className="text-emerald-100/90">{activeGeminiResult.suggestion}</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-2.5 flex flex-col gap-2">
+                  <p className="text-[11px] leading-relaxed text-slate-400">
+                    Sends up to 8,000 characters of this file directly to Gemini using your local
+                    API key.
+                  </p>
+                  {activeGeminiError && (
+                    <div className="rounded-lg border border-rose-400/30 bg-rose-950/60 px-2.5 py-2 text-[11px] text-rose-200">
+                      {activeGeminiError}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={activeGeminiLoading || content === null}
+                    onClick={() => void handleExplainWithGemini()}
+                    className="flex items-center justify-center gap-2 rounded-lg bg-indigo-500 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {activeGeminiLoading ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        Analyzing with Gemini…
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-3.5 w-3.5" />
+                        Generate AI Explanation
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </aside>
