@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
+  AlertCircle,
   BarChart3,
   Building2,
   Check,
+  ExternalLink,
+  GitBranch,
+  GitFork,
   Loader2,
   Search,
   Settings2,
@@ -11,7 +15,8 @@ import {
   Star,
   Trash2,
 } from 'lucide-react'
-import type { RepoMeta } from '../types/repo'
+import type { RepoMeta, ThemeId } from '../types/repo'
+import { THEME_LIST } from '../lib/themes'
 import { formatCompactNumber } from '../lib/format'
 
 const QUICK_REPOS = [
@@ -26,12 +31,14 @@ interface TopBarProps {
   loading: boolean
   token: string
   geminiKey: string
+  themeId: ThemeId
   settingsOpenSignal: number
   onInputChange: (value: string) => void
   onSubmitRepo: (repoInput: string) => void
   onSelectDemo: () => void
   onSaveToken: (token: string) => void
   onSaveGeminiKey: (key: string) => void
+  onChangeTheme: (themeId: ThemeId) => void
   onOpenPalette: () => void
   onOpenInsights: () => void
 }
@@ -42,12 +49,14 @@ export function TopBar({
   loading,
   token,
   geminiKey,
+  themeId,
   settingsOpenSignal,
   onInputChange,
   onSubmitRepo,
   onSelectDemo,
   onSaveToken,
   onSaveGeminiKey,
+  onChangeTheme,
   onOpenPalette,
   onOpenInsights,
 }: TopBarProps) {
@@ -55,6 +64,7 @@ export function TopBar({
   const [draftToken, setDraftToken] = useState(token)
   const [draftGeminiKey, setDraftGeminiKey] = useState(geminiKey)
   const [justSaved, setJustSaved] = useState(false)
+  const [telemetryHover, setTelemetryHover] = useState(false)
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const lastSignalRef = useRef(settingsOpenSignal)
 
@@ -106,10 +116,11 @@ export function TopBar({
   const hasToken = token.trim().length > 0
   const hasGemini = geminiKey.trim().length > 0
   const hasAnyKey = hasToken || hasGemini
+  const hasRealTelemetry = !activeRepo.isDemo && typeof activeRepo.stars === 'number'
 
   return (
     <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-col items-center gap-2 px-4 pt-3.5">
-      <div className="pointer-events-auto flex w-full max-w-[1260px] flex-wrap items-center gap-2 rounded-2xl glass-panel px-3.5 py-2.5">
+      <div className="pointer-events-auto flex w-full max-w-[1360px] flex-wrap items-center gap-2 rounded-2xl glass-panel px-3.5 py-2.5">
         {/* Wordmark */}
         <div className="flex shrink-0 items-center gap-2 pr-1">
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500/30 to-indigo-500/30 ring-1 ring-sky-400/40">
@@ -128,7 +139,7 @@ export function TopBar({
         <div className="hidden h-6 w-px bg-white/10 md:block" />
 
         {/* Repo Input Form */}
-        <form onSubmit={handleSubmit} className="flex min-w-[190px] flex-1 items-center gap-2">
+        <form onSubmit={handleSubmit} className="flex min-w-[180px] flex-1 items-center gap-2">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
@@ -191,6 +202,100 @@ export function TopBar({
           })}
         </div>
 
+        {/* Legit Repo Telemetry: Offline Demo pill OR clickable live GitHub stats with hover tooltip */}
+        {activeRepo.isDemo ? (
+          <div className="hidden items-center gap-1.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200 lg:flex">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            Offline Demo
+          </div>
+        ) : (
+          hasRealTelemetry && (
+            <div
+              className="relative hidden shrink-0 lg:block"
+              onMouseEnter={() => setTelemetryHover(true)}
+              onMouseLeave={() => setTelemetryHover(false)}
+            >
+              <a
+                href={activeRepo.htmlUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-200 transition hover:border-sky-400/40 hover:bg-white/10"
+              >
+                <Star className="h-3 w-3 text-amber-400" />
+                <span className="font-mono font-semibold">
+                  {formatCompactNumber(activeRepo.stars!)}
+                </span>
+                <ExternalLink className="h-2.5 w-2.5 text-slate-400" />
+              </a>
+
+              {telemetryHover && (
+                <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-[290px] rounded-xl glass-panel p-3 text-left text-xs shadow-2xl">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono font-semibold text-slate-100">
+                      {activeRepo.fullName}
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                      <GitBranch className="h-2.5 w-2.5" />
+                      {activeRepo.defaultBranch}
+                    </span>
+                  </div>
+                  {activeRepo.description && (
+                    <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-slate-400">
+                      {activeRepo.description}
+                    </p>
+                  )}
+                  <div className="mt-2.5 grid grid-cols-3 gap-2 border-t border-white/10 pt-2 font-mono text-[10.5px]">
+                    <div className="flex items-center gap-1 text-amber-300">
+                      <Star className="h-3 w-3" />
+                      {activeRepo.stars!.toLocaleString()}
+                    </div>
+                    {typeof activeRepo.forksCount === 'number' && (
+                      <div className="flex items-center gap-1 text-sky-300">
+                        <GitFork className="h-3 w-3" />
+                        {activeRepo.forksCount.toLocaleString()}
+                      </div>
+                    )}
+                    {typeof activeRepo.openIssuesCount === 'number' && (
+                      <div className="flex items-center gap-1 text-rose-300">
+                        <AlertCircle className="h-3 w-3" />
+                        {activeRepo.openIssuesCount.toLocaleString()}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )
+        )}
+
+        {/* 4-Theme Studio Switcher */}
+        <div
+          className="hidden items-center gap-1 rounded-xl border border-white/10 bg-white/[0.03] p-1 md:flex"
+          role="group"
+          aria-label="Studio theme"
+        >
+          {THEME_LIST.map((t) => {
+            const active = t.id === themeId
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => onChangeTheme(t.id)}
+                title={`${t.label} theme`}
+                aria-label={`Switch to ${t.label} theme`}
+                className={`flex h-6 w-6 items-center justify-center rounded-lg transition ${
+                  active ? 'bg-white/15 ring-1 ring-sky-400/70' : 'opacity-70 hover:opacity-100'
+                }`}
+              >
+                <span
+                  className="h-3.5 w-3.5 rounded-full border border-white/30 shadow-sm"
+                  style={{ background: t.swatch }}
+                />
+              </button>
+            )
+          })}
+        </div>
+
         {/* Command Palette Trigger */}
         <button
           type="button"
@@ -215,13 +320,7 @@ export function TopBar({
           <span className="hidden md:inline">Insights</span>
         </button>
 
-        {/* Active Repo Star Pill */}
-        <div className="hidden items-center gap-1 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1 text-[11px] text-slate-300 2xl:flex">
-          <Star className="h-3 w-3 text-amber-400" />
-          <span className="font-mono">{formatCompactNumber(activeRepo.stars)}</span>
-        </div>
-
-        {/* Settings Popover (GitHub Token + Optional Gemini Key) */}
+        {/* Settings Popover */}
         <div ref={popoverRef} className="relative shrink-0">
           <button
             type="button"
@@ -247,7 +346,27 @@ export function TopBar({
                 Saved only in your browser&apos;s <code className="font-mono text-slate-300">localStorage</code>.
               </p>
 
-              {/* GitHub PAT */}
+              {/* Mobile Theme Selector inside Settings */}
+              <div className="mt-3 flex flex-col gap-1.5 md:hidden">
+                <span className="text-[10.5px] font-medium text-slate-300">Theme</span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {THEME_LIST.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onChangeTheme(t.id)}
+                      className={`rounded-lg border px-1.5 py-1 text-[10px] font-medium transition ${
+                        t.id === themeId
+                          ? 'border-sky-400/60 bg-sky-500/15 text-sky-200'
+                          : 'border-white/10 bg-white/[0.04] text-slate-400'
+                      }`}
+                    >
+                      {t.shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="mt-3.5">
                 <div className="flex items-center justify-between">
                   <label className="text-[11px] font-medium text-slate-200">
@@ -287,7 +406,6 @@ export function TopBar({
                 </div>
               </div>
 
-              {/* Gemini API Key */}
               <div className="mt-3.5 border-t border-white/10 pt-3.5">
                 <div className="flex items-center justify-between">
                   <label className="flex items-center gap-1 text-[11px] font-medium text-slate-200">
@@ -305,7 +423,7 @@ export function TopBar({
                   </span>
                 </div>
                 <p className="mt-0.5 text-[10.5px] text-slate-500">
-                  Powers the &ldquo;Explain with Gemini&rdquo; button in the file Insights tab.
+                  Powers &ldquo;Explain with Gemini&rdquo; in the file Insights tab.
                 </p>
                 <div className="mt-1.5 flex items-center gap-1.5">
                   <input

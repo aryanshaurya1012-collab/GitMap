@@ -13,6 +13,7 @@ import {
   Palette,
   Radar,
   RotateCcw,
+  Tag,
   X,
 } from 'lucide-react'
 import { DEMO_REPO } from './data/demoRepo'
@@ -36,6 +37,7 @@ import {
   getSavedGeminiKey,
   saveGeminiKey,
 } from './lib/architect'
+import { THEMES, getSavedTheme, saveTheme } from './lib/themes'
 import type {
   ArcViewMode,
   BuildingNode,
@@ -46,6 +48,7 @@ import type {
   ParsedFileAnalysis,
   RepoData,
   ScanProgress,
+  ThemeId,
 } from './types/repo'
 import { CityScene } from './components/CityScene'
 import type { CameraFocusRequest } from './components/CityScene'
@@ -68,6 +71,7 @@ export function App() {
   const [error, setError] = useState<BannerError | null>(null)
   const [token, setToken] = useState<string>(() => getSavedToken())
   const [geminiKey, setGeminiKey] = useState<string>(() => getSavedGeminiKey())
+  const [themeId, setThemeId] = useState<ThemeId>(() => getSavedTheme())
   const [settingsOpenSignal, setSettingsOpenSignal] = useState(0)
 
   const [hover, setHover] = useState<HoverInfo | null>(null)
@@ -78,9 +82,17 @@ export function App() {
 
   const [arcViewMode, setArcViewMode] = useState<ArcViewMode>('focus')
   const [colorMode, setColorMode] = useState<CityColorMode>('language')
+  const [showLabels, setShowLabels] = useState(true)
   const [autoOrbit, setAutoOrbit] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [insightsOpen, setInsightsOpen] = useState(false)
+
+  const activeTheme = THEMES[themeId]
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = themeId
+    saveTheme(themeId)
+  }, [themeId])
 
   const [graph, setGraph] = useState<DependencyGraph>(() =>
     buildDemoDependencyGraph(DEMO_REPO.files),
@@ -289,7 +301,6 @@ export function App() {
     setResetNonce((n) => n + 1)
   }, [])
 
-  // Keyboard shortcuts: Ctrl/Cmd+K palette, Escape close, R reset camera
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -321,14 +332,19 @@ export function App() {
       : 0
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#090d16] text-slate-100">
+    <div
+      className="relative h-screen w-screen overflow-hidden"
+      style={{ backgroundColor: activeTheme.scene.background }}
+    >
       {/* 3D Canvas */}
       <CityScene
         layout={layout}
         graph={graph}
         repoKey={repoKey}
         repoSlug={repoData.meta.fullName}
+        theme={activeTheme}
         colorMode={colorMode}
+        showLabels={showLabels}
         hoveredId={hover?.building.id ?? null}
         selectedId={selectedId}
         arcViewMode={arcViewMode}
@@ -347,12 +363,14 @@ export function App() {
         loading={loading}
         token={token}
         geminiKey={geminiKey}
+        themeId={themeId}
         settingsOpenSignal={settingsOpenSignal}
         onInputChange={setInputValue}
         onSubmitRepo={handleSubmitRepo}
         onSelectDemo={handleLoadDemo}
         onSaveToken={handleSaveToken}
         onSaveGeminiKey={handleSaveGeminiKey}
+        onChangeTheme={setThemeId}
         onOpenPalette={() => {
           setInsightsOpen(false)
           setPaletteOpen(true)
@@ -366,7 +384,7 @@ export function App() {
       {/* Contextual Error / Rate-limit Banner & Cap Notices */}
       <div className="pointer-events-none fixed inset-x-0 top-[116px] z-20 flex flex-col items-center gap-2 px-4 xl:top-[76px]">
         {error && (
-          <div className="pointer-events-auto flex w-full max-w-[680px] items-start gap-2.5 rounded-xl border border-rose-400/35 bg-rose-950/80 px-3.5 py-2.5 text-xs text-rose-100 shadow-lg backdrop-blur-md">
+          <div className="pointer-events-auto flex w-full max-w-[680px] items-start gap-2.5 rounded-xl border border-rose-400/35 bg-rose-950/85 px-3.5 py-2.5 text-xs text-rose-100 shadow-lg backdrop-blur-md">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
             <div className="flex-1 leading-relaxed">
               <p>{error.message}</p>
@@ -402,7 +420,7 @@ export function App() {
         )}
 
         {!error && (repoData.wasCapped || repoData.isTruncatedByGitHub) && (
-          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/25 bg-amber-950/70 px-3.5 py-1.5 text-[11px] text-amber-100 backdrop-blur-md">
+          <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-950/75 px-3.5 py-1.5 text-[11px] text-amber-100 backdrop-blur-md">
             <Info className="h-3.5 w-3.5 shrink-0 text-amber-300" />
             <span>
               {repoData.wasCapped
@@ -411,22 +429,11 @@ export function App() {
             </span>
           </div>
         )}
-
-        {!error && !repoData.wasCapped && !repoData.isTruncatedByGitHub && repoData.meta.isDemo && (
-          <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-emerald-400/25 bg-emerald-950/55 px-3 py-1 text-[11px] text-emerald-200 backdrop-blur-md">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Offline Demo City —{' '}
-            <span className="font-mono text-emerald-100">{repoData.meta.fullName}</span>
-            <span className="hidden text-emerald-300/70 sm:inline">
-              · {graph.edges.length} dependency arcs ready
-            </span>
-          </div>
-        )}
       </div>
 
       {/* Loading Overlay Pill */}
       {loading && (
-        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center bg-[#090d16]/30 backdrop-blur-[2px]">
+        <div className="pointer-events-none fixed inset-0 z-20 flex items-center justify-center bg-black/20 backdrop-blur-[2px]">
           <div className="flex items-center gap-3 rounded-2xl glass-panel px-5 py-3 text-sm font-medium text-slate-100">
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
             Scanning repository tree &amp; constructing skyline…
@@ -437,13 +444,13 @@ export function App() {
       {/* Bottom-left Dynamic Legend & Stats */}
       <Legend layout={layout} graph={graph} colorMode={colorMode} />
 
-      {/* Bottom HUD Controls: View Modes, Arc Toggle, Dependency Scanner, Camera Tools */}
+      {/* Bottom HUD Controls */}
       <div
         className={`pointer-events-auto fixed bottom-4 z-20 flex max-w-[calc(100vw-320px)] flex-wrap items-center justify-end gap-2 transition-all ${
           selectedBuilding ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
         }`}
       >
-        {/* View Mode Switcher: Language | Risk Heatmap | Districts */}
+        {/* View Mode Switcher */}
         <div className="flex items-center rounded-xl glass-panel p-1 text-[11px] font-medium">
           <button
             type="button"
@@ -453,7 +460,7 @@ export function App() {
                 ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
-            title="Color buildings by file extension"
+            title="Color buildings by GitHub Linguist language"
           >
             <Palette className="h-3 w-3" />
             Language
@@ -479,7 +486,7 @@ export function App() {
                 ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/40'
                 : 'text-slate-400 hover:text-slate-200'
             }`}
-            title="Color each top-level folder district distinctly"
+            title="Color each neighborhood district distinctly"
           >
             <Layers className="h-3 w-3" />
             Districts
@@ -552,8 +559,21 @@ export function App() {
           </button>
         </div>
 
-        {/* Camera Polish Buttons: Auto-Orbit, Snapshot PNG, Reset */}
+        {/* Camera & Label Controls */}
         <div className="flex items-center gap-1 rounded-xl glass-panel p-1">
+          <button
+            type="button"
+            onClick={() => setShowLabels((prev) => !prev)}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+              showLabels
+                ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40'
+                : 'text-slate-400 hover:bg-white/10 hover:text-slate-200'
+            }`}
+            title={showLabels ? 'Hide district labels' : 'Show district labels'}
+            aria-label="Toggle district labels"
+          >
+            <Tag className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => setAutoOrbit((prev) => !prev)}

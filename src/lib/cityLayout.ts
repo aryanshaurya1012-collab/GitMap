@@ -5,19 +5,20 @@ import type {
   LanguageCategory,
   RepoFile,
 } from '../types/repo'
-import { LANGUAGE_PALETTE } from './format'
 
-const MIN_HEIGHT = 0.4
-const MAX_HEIGHT = 14
-const BUILDING_FOOTPRINT = 1.15
-const BUILDING_GAP = 0.36
-const DISTRICT_PADDING = 0.9
-const DISTRICT_LABEL_BAND = 1.15
-const DISTRICT_GAP = 3.2
+const MIN_HEIGHT = 0.5
+const MAX_HEIGHT = 15
+const BUILDING_FOOTPRINT = 1.12
+const BUILDING_GAP = 0.62 // Generous street breathing room between buildings
+const DISTRICT_PADDING = 1.2
+const DISTRICT_LABEL_BAND = 1.35
+const DISTRICT_GAP = 4.8 // Wide avenues separating neighborhoods
+const SUB_DISTRICT_THRESHOLD = 30
+
+const ENTRYPOINT_RE = /^(index|main|app|router|server)\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs)$/i
 
 /**
  * Clean logarithmic height mapping from byte size into [MIN_HEIGHT, MAX_HEIGHT].
- * Handles tiny/empty files gracefully and prevents massive bundles from breaking camera framing.
  */
 export function computeBuildingHeight(bytes: number, maxBytesInRepo: number): number {
   const safeBytes = Math.max(1, bytes)
@@ -31,9 +32,8 @@ export function computeBuildingHeight(bytes: number, maxBytesInRepo: number): nu
 }
 
 function getFootprintScale(bytes: number): number {
-  // Subtle width/depth variance so skyscrapers feel grounded and architectural
   const norm = Math.max(0, Math.min(1, (Math.log10(Math.max(1, bytes)) - 2) / 3.4))
-  return Number((0.78 + norm * 0.32).toFixed(3))
+  return Number((0.76 + norm * 0.34).toFixed(3))
 }
 
 function createEmptyCategoryCounts(): Record<LanguageCategory, number> {
@@ -49,6 +49,42 @@ function createEmptyCategoryCounts(): Record<LanguageCategory, number> {
   }
 }
 
+/**
+ * 2-Level Sub-District Grouping:
+ * If a top-level folder has more than 30 files (e.g., packages/, src/),
+ * automatically subdivide it into 2-segment neighborhoods (packages/server, src/hooks, etc.).
+ */
+function groupIntoDistricts(files: RepoFile[]): Map<string, RepoFile[]> {
+  const topLevel = new Map<string, RepoFile[]>()
+
+  for (const file of files) {
+    const slash = file.path.indexOf('/')
+    const top = slash === -1 ? 'root' : file.path.slice(0, slash)
+    const bucket = topLevel.get(top)
+    if (bucket) bucket.push(file)
+    else topLevel.set(top, [file])
+  }
+
+  const finalMap = new Map<string, RepoFile[]>()
+
+  for (const [top, groupFiles] of topLevel.entries()) {
+    if (top === 'root' || groupFiles.length <= SUB_DISTRICT_THRESHOLD) {
+      finalMap.set(top, groupFiles)
+      continue
+    }
+
+    for (const file of groupFiles) {
+      const parts = file.path.split('/')
+      const key = parts.length >= 3 ? `${parts[0]}/${parts[1]}` : parts[0]
+      const subBucket = finalMap.get(key)
+      if (subBucket) subBucket.push(file)
+      else finalMap.set(key, [file])
+    }
+  }
+
+  return finalMap
+}
+
 interface RawDistrict {
   name: string
   files: RepoFile[]
@@ -61,10 +97,6 @@ interface RawDistrict {
   accentColor: string
 }
 
-/**
- * Arrange buildings in a neat grid inside a district, placing taller files near the center
- * for an appealing architectural skyline silhouette.
- */
 function orderFilesCenterWeighted(files: RepoFile[], cols: number, rows: number): RepoFile[] {
   const sorted = [...files].sort((a, b) => b.size - a.size || a.path.localeCompare(b.path))
   const slots: Array<{ index: number; dist: number }> = []
@@ -94,48 +126,40 @@ export function buildCityLayout(files: RepoFile[]): CityLayout {
   let maxBytes = 0
   let largestFile: RepoFile | null = null
 
-  const districtMap = new Map<string, RepoFile[]>()
-
   for (const file of files) {
     categoryCounts[file.category] += 1
     totalSize += file.size
     if (file.size > maxBytes) maxBytes = file.size
     if (!largestFile || file.size > largestFile.size) largestFile = file
-
-    const bucket = districtMap.get(file.district)
-    if (bucket) {
-      bucket.push(file)
-    } else {
-      districtMap.set(file.district, [file])
-    }
   }
 
+  const districtMap = groupIntoDistricts(files)
   const rawDistricts: RawDistrict[] = []
 
   for (const [name, groupFiles] of districtMap.entries()) {
     const count = groupFiles.length
-    const cols = Math.max(1, Math.ceil(Math.sqrt(count * 1.15)))
+    const cols = Math.max(1, Math.ceil(Math.sqrt(count * 1.2)))
     const rows = Math.max(1, Math.ceil(count / cols))
 
     const innerWidth = cols * BUILDING_FOOTPRINT + Math.max(0, cols - 1) * BUILDING_GAP
     const innerDepth = rows * BUILDING_FOOTPRINT + Math.max(0, rows - 1) * BUILDING_GAP
 
-    const width = Math.max(4.4, innerWidth + DISTRICT_PADDING * 2)
-    const depth = Math.max(3.8, innerDepth + DISTRICT_PADDING * 2 + DISTRICT_LABEL_BAND)
+    const width = Math.max(5.2, innerWidth + DISTRICT_PADDING * 2)
+    const depth = Math.max(4.6, innerDepth + DISTRICT_PADDING * 2 + DISTRICT_LABEL_BAND)
 
-    const localCounts = createEmptyCategoryCounts()
+    const colorCounts = new Map<string, number>()
     let groupSize = 0
     for (const f of groupFiles) {
-      localCounts[f.category] += 1
+      colorCounts.set(f.color, (colorCounts.get(f.color) ?? 0) + 1)
       groupSize += f.size
     }
 
-    let dominantCategory: LanguageCategory = 'other'
+    let dominantColor = '#3178c6'
     let dominantCount = -1
-    for (const [cat, c] of Object.entries(localCounts) as Array<[LanguageCategory, number]>) {
+    for (const [hex, c] of colorCounts.entries()) {
       if (c > dominantCount) {
         dominantCount = c
-        dominantCategory = cat
+        dominantColor = hex
       }
     }
 
@@ -147,25 +171,23 @@ export function buildCityLayout(files: RepoFile[]): CityLayout {
       width,
       depth,
       totalSize: groupSize,
-      dominantColor: LANGUAGE_PALETTE[dominantCategory].color,
-      accentColor: LANGUAGE_PALETTE[dominantCategory].emissive,
+      dominantColor,
+      accentColor: dominantColor,
     })
   }
 
-  // Sort districts: root last or biggest first so large districts form a strong city core
   rawDistricts.sort((a, b) => {
     if (a.name === 'root') return -1
     if (b.name === 'root') return 1
     return b.files.length - a.files.length || b.totalSize - a.totalSize || a.name.localeCompare(b.name)
   })
 
-  // Shelf-pack districts into rows targeting a balanced square-ish city footprint
   const totalArea = rawDistricts.reduce(
     (sum, d) => sum + (d.width + DISTRICT_GAP) * (d.depth + DISTRICT_GAP),
     0,
   )
   const targetRowWidth = Math.max(
-    Math.sqrt(totalArea) * 1.18,
+    Math.sqrt(totalArea) * 1.22,
     rawDistricts.reduce((m, d) => Math.max(m, d.width), 0),
   )
 
@@ -214,7 +236,6 @@ export function buildCityLayout(files: RepoFile[]): CityLayout {
       const innerDepth = raw.rows * BUILDING_FOOTPRINT + Math.max(0, raw.rows - 1) * BUILDING_GAP
 
       const startX = districtX - innerWidth / 2 + BUILDING_FOOTPRINT / 2
-      // Shift building block slightly toward -Z so the label sits cleanly along the front (+Z) edge
       const startZ =
         districtZ - DISTRICT_LABEL_BAND / 2 - innerDepth / 2 + BUILDING_FOOTPRINT / 2
 
@@ -242,6 +263,7 @@ export function buildCityLayout(files: RepoFile[]): CityLayout {
           height,
           district: raw.name,
           color: file.color,
+          isEntrypoint: ENTRYPOINT_RE.test(file.name),
         }
 
         districtBuildings.push(node)
@@ -268,8 +290,8 @@ export function buildCityLayout(files: RepoFile[]): CityLayout {
   }
 
   const radius = Math.max(
-    14,
-    Math.hypot(totalCityWidth / 2, totalCityDepth / 2, maxHeight * 0.65),
+    18,
+    Math.hypot(totalCityWidth / 2, totalCityDepth / 2, maxHeight * 0.7),
   )
 
   return {

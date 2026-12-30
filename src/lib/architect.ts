@@ -4,14 +4,13 @@ import type {
   FileInsights,
   GeminiExplanation,
   LanguageBreakdownItem,
-  LanguageCategory,
   ParsedFileAnalysis,
   RankedRiskFile,
   RepoFile,
   RepoInsightReport,
   RiskLevel,
 } from '../types/repo'
-import { LANGUAGE_LIST, formatBytes } from './format'
+import { formatBytes } from './format'
 
 export const GEMINI_KEY_STORAGE_KEY = 'gitmap:gemini-api-key'
 
@@ -269,23 +268,28 @@ export function buildRepoReport(
     (a, b) => b.incomingCount - a.incomingCount || b.file.size - a.file.size,
   )[0]
 
-  const categoryCounts = new Map<LanguageCategory, number>()
+  const langCounts = new Map<string, { label: string; color: string; count: number }>()
   for (const f of files) {
-    categoryCounts.set(f.category, (categoryCounts.get(f.category) ?? 0) + 1)
+    const existing = langCounts.get(f.languageLabel)
+    if (existing) {
+      existing.count += 1
+    } else {
+      langCounts.set(f.languageLabel, {
+        label: f.languageLabel,
+        color: f.color,
+        count: 1,
+      })
+    }
   }
 
   const total = Math.max(1, files.length)
-  const languageBreakdown: LanguageBreakdownItem[] = LANGUAGE_LIST.map((item) => {
-    const count = categoryCounts.get(item.category) ?? 0
-    return {
-      category: item.category,
+  const languageBreakdown: LanguageBreakdownItem[] = Array.from(langCounts.values())
+    .map((item) => ({
       label: item.label,
       color: item.color,
-      count,
-      percent: Math.round((count / total) * 1000) / 10,
-    }
-  })
-    .filter((i) => i.count > 0)
+      count: item.count,
+      percent: Math.round((item.count / total) * 1000) / 10,
+    }))
     .sort((a, b) => b.count - a.count)
 
   return {

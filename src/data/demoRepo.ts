@@ -1362,7 +1362,7 @@ export const DEMO_REPO: RepoData = {
     description:
       'Offline demo — full-stack TypeScript cloud workspace with live code inspection, dependency arcs, and blast radius analysis.',
     defaultBranch: 'main',
-    stars: 4280,
+    stars: null,
     primaryLanguage: 'TypeScript',
     htmlUrl: 'https://github.com/pulse-cloud/platform',
     isDemo: true,

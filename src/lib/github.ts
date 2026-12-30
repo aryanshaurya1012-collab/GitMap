@@ -205,6 +205,8 @@ interface GitHubRepoResponse {
   description: string | null
   default_branch: string
   stargazers_count: number
+  forks_count: number
+  open_issues_count: number
   language: string | null
   html_url: string
   owner: { login: string }
@@ -345,7 +347,10 @@ export async function fetchGitHubRepo(input: string, token?: string): Promise<Re
       fullName: repoMeta.full_name,
       description: repoMeta.description,
       defaultBranch: branch,
-      stars: repoMeta.stargazers_count,
+      stars: typeof repoMeta.stargazers_count === 'number' ? repoMeta.stargazers_count : null,
+      forksCount: typeof repoMeta.forks_count === 'number' ? repoMeta.forks_count : undefined,
+      openIssuesCount:
+        typeof repoMeta.open_issues_count === 'number' ? repoMeta.open_issues_count : undefined,
       primaryLanguage: repoMeta.language,
       htmlUrl: repoMeta.html_url,
       isDemo: false,

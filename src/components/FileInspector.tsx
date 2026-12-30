@@ -222,7 +222,7 @@ function CodeViewer({ content, extension }: { content: string; extension: string
           )}
         </button>
       </div>
-      <div className="custom-scrollbar flex-1 overflow-auto bg-[#070b13] py-2 font-mono text-[11.5px] leading-[1.6]">
+      <div className="code-viewer-surface custom-scrollbar flex-1 overflow-auto bg-[#070b13] py-2 font-mono text-[11.5px] leading-[1.6]">
         <table className="w-full border-collapse">
           <tbody>
             {previewLines.map((line, i) => (

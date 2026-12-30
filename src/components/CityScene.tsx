@@ -14,6 +14,7 @@ import type {
   HoverInfo,
 } from '../types/repo'
 import { LANGUAGE_PALETTE } from '../lib/format'
+import type { StudioTheme } from '../lib/themes'
 import {
   buildDistrictColorMap,
   computeFileRiskScore,
@@ -21,20 +22,120 @@ import {
 } from '../lib/architect'
 import { DependencyArcs, INCOMING_COLOR, OUTGOING_COLOR } from './DependencyArcs'
 
-const PAD_HEIGHT = 0.22
-const ROOF_HEIGHT = 0.085
+const PAD_HEIGHT = 0.24
+const ROOF_HEIGHT = 0.09
+const CROWN_HEIGHT = 0.16
 const FLY_DURATION_SECONDS = 0.62
 
 const SHARED_BOX_GEOMETRY = new THREE.BoxGeometry(1, 1, 1)
 const SHARED_EDGES_GEOMETRY = new THREE.EdgesGeometry(SHARED_BOX_GEOMETRY)
+const SHARED_SPIRE_GEOMETRY = new THREE.CylinderGeometry(0.025, 0.055, 1, 8)
+const SHARED_BEACON_GEOMETRY = new THREE.SphereGeometry(0.14, 12, 12)
 
-function createDistrictLabelTexture(
+const SKY_VERTEX_SHADER = `
+  varying vec3 vWorldPosition;
+  void main() {
+    vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+    vWorldPosition = normalize(worldPosition.xyz);
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`
+
+const SKY_FRAGMENT_SHADER = `
+  uniform vec3 uTop;
+  uniform vec3 uMid;
+  uniform vec3 uBottom;
+  uniform vec3 uAuroraA;
+  uniform vec3 uAuroraB;
+  uniform vec3 uAuroraC;
+  uniform float uAuroraStrength;
+  uniform float uTime;
+  varying vec3 vWorldPosition;
+
+  void main() {
+    vec3 dir = normalize(vWorldPosition);
+    float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+
+    vec3 base = mix(uBottom, uMid, smoothstep(0.32, 0.62, h));
+    base = mix(base, uTop, smoothstep(0.58, 0.96, h));
+
+    // Soft atmospheric aurora ribbons near the horizon
+    float angle = atan(dir.z, dir.x);
+    float horizonBand = exp(-pow((dir.y - 0.18) * 3.1, 2.0));
+    float waveA = 0.5 + 0.5 * sin(angle * 2.0 + uTime * 0.12 + dir.y * 3.0);
+    float waveB = 0.5 + 0.5 * sin(angle * 3.0 - uTime * 0.09 + 1.8);
+    float waveC = 0.5 + 0.5 * cos(angle * 1.5 + uTime * 0.07 + 3.4);
+
+    vec3 aurora = uAuroraA * waveA * 0.55 + uAuroraB * waveB * 0.5 + uAuroraC * waveC * 0.45;
+    vec3 color = base + aurora * horizonBand * uAuroraStrength;
+
+    gl_FragColor = vec4(color, 1.0);
+  }
+`
+
+function SkyDome({ theme, radius }: { theme: StudioTheme; radius: number }) {
+  const materialRef = useRef<THREE.ShaderMaterial | null>(null)
+
+  const uniforms = useMemo(
+    () => ({
+      uTop: { value: new THREE.Color(theme.scene.skyTop) },
+      uMid: { value: new THREE.Color(theme.scene.skyMid) },
+      uBottom: { value: new THREE.Color(theme.scene.skyBottom) },
+      uAuroraA: { value: new THREE.Color(theme.scene.auroraA) },
+      uAuroraB: { value: new THREE.Color(theme.scene.auroraB) },
+      uAuroraC: { value: new THREE.Color(theme.scene.auroraC) },
+      uAuroraStrength: { value: theme.scene.auroraStrength },
+      uTime: { value: 0 },
+    }),
+    // Only allocate uniforms once; update values reactively in useEffect below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+
+  useEffect(() => {
+    const mat = materialRef.current
+    if (!mat) return
+    mat.uniforms.uTop.value.set(theme.scene.skyTop)
+    mat.uniforms.uMid.value.set(theme.scene.skyMid)
+    mat.uniforms.uBottom.value.set(theme.scene.skyBottom)
+    mat.uniforms.uAuroraA.value.set(theme.scene.auroraA)
+    mat.uniforms.uAuroraB.value.set(theme.scene.auroraB)
+    mat.uniforms.uAuroraC.value.set(theme.scene.auroraC)
+    mat.uniforms.uAuroraStrength.value = theme.scene.auroraStrength
+  }, [theme])
+
+  useFrame(({ clock }) => {
+    const mat = materialRef.current
+    if (!mat) return
+    mat.uniforms.uTime.value = clock.getElapsedTime()
+  })
+
+  return (
+    <mesh scale={[radius * 10, radius * 10, radius * 10]} raycast={() => null}>
+      <sphereGeometry args={[1, 48, 32]} />
+      <shaderMaterial
+        ref={materialRef}
+        vertexShader={SKY_VERTEX_SHADER}
+        fragmentShader={SKY_FRAGMENT_SHADER}
+        uniforms={uniforms}
+        side={THREE.BackSide}
+        depthWrite={false}
+      />
+    </mesh>
+  )
+}
+
+function createDistrictPillTexture(
   name: string,
   fileCount: number,
   accentColor: string,
+  theme: StudioTheme,
 ): THREE.CanvasTexture {
+  const displayName = name === 'root' ? 'root' : `${name}/`
+  const label = displayName.length > 22 ? `${displayName.slice(0, 20)}…` : displayName
+
   const width = 512
-  const height = 96
+  const height = 112
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
@@ -43,29 +144,34 @@ function createDistrictLabelTexture(
   if (ctx) {
     ctx.clearRect(0, 0, width, height)
 
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'
+    // Crisp pill backdrop
+    ctx.fillStyle = theme.scene.labelBg
+    ctx.strokeStyle = theme.scene.labelBorder
+    ctx.lineWidth = 4
     ctx.beginPath()
-    ctx.roundRect(10, 12, width - 20, height - 24, 16)
+    ctx.roundRect(10, 14, width - 20, height - 28, 42)
     ctx.fill()
+    ctx.stroke()
 
+    // Colored indicator dot
     ctx.fillStyle = accentColor
     ctx.beginPath()
-    ctx.arc(38, height / 2, 8, 0, Math.PI * 2)
+    ctx.arc(50, height / 2, 12, 0, Math.PI * 2)
     ctx.fill()
 
-    const displayName = name === 'root' ? 'root' : `${name}/`
-    const truncated = displayName.length > 18 ? `${displayName.slice(0, 16)}…` : displayName
-    ctx.font = '700 32px "JetBrains Mono", Consolas, monospace'
-    ctx.fillStyle = '#e2e8f0'
+    // Folder name
+    ctx.font = '700 34px "JetBrains Mono", Consolas, monospace'
+    ctx.fillStyle = theme.scene.labelText
     ctx.textBaseline = 'middle'
     ctx.textAlign = 'left'
-    ctx.fillText(truncated, 60, height / 2 + 1)
+    ctx.fillText(label, 78, height / 2 + 1)
 
-    const countText = `${fileCount}`
-    ctx.font = '600 26px "JetBrains Mono", Consolas, monospace'
-    ctx.fillStyle = '#94a3b8'
+    // Count pill on right
+    const countStr = `${fileCount}`
+    ctx.font = '700 28px "JetBrains Mono", Consolas, monospace'
+    ctx.fillStyle = theme.scene.labelCount
     ctx.textAlign = 'right'
-    ctx.fillText(countText, width - 34, height / 2 + 1)
+    ctx.fillText(countStr, width - 38, height / 2 + 1)
   }
 
   const texture = new THREE.CanvasTexture(canvas)
@@ -79,53 +185,75 @@ function DistrictPad({
   district,
   accentColor,
   emphasizeBorder,
+  theme,
+  showLabels,
 }: {
   district: DistrictNode
   accentColor: string
   emphasizeBorder: boolean
+  theme: StudioTheme
+  showLabels: boolean
 }) {
-  const labelTexture = useMemo(
-    () => createDistrictLabelTexture(district.name, district.fileCount, accentColor),
-    [district.name, district.fileCount, accentColor],
+  const pillTexture = useMemo(
+    () => createDistrictPillTexture(district.name, district.fileCount, accentColor, theme),
+    [district.name, district.fileCount, accentColor, theme],
   )
 
   useEffect(() => {
     return () => {
-      labelTexture.dispose()
+      pillTexture.dispose()
     }
-  }, [labelTexture])
+  }, [pillTexture])
 
-  const labelWidth = Math.min(district.width - 0.5, 4.6)
-  const labelHeight = labelWidth * (96 / 512)
-  const labelZ = district.z + district.depth / 2 - 0.58
+  const spriteWidth = Math.min(Math.max(4.6, district.width * 0.56), 7.8)
+  const spriteHeight = spriteWidth * (112 / 512)
+  const labelZ = district.z + district.depth / 2 + 0.35
 
   return (
     <group>
+      {/* Raised architectural district slab */}
       <mesh
         position={[district.x, PAD_HEIGHT / 2, district.z]}
         scale={[district.width, PAD_HEIGHT, district.depth]}
         geometry={SHARED_BOX_GEOMETRY}
         receiveShadow
       >
-        <meshStandardMaterial color="#111827" roughness={0.86} metalness={0.22} />
+        <meshStandardMaterial
+          color={theme.scene.padColor}
+          roughness={theme.scene.padRoughness}
+          metalness={theme.scene.padMetalness}
+        />
       </mesh>
 
+      {/* Crisp district border outline */}
       <lineSegments
-        position={[district.x, PAD_HEIGHT / 2 + 0.004, district.z]}
-        scale={[district.width + 0.01, PAD_HEIGHT + 0.01, district.depth + 0.01]}
+        position={[district.x, PAD_HEIGHT / 2 + 0.005, district.z]}
+        scale={[district.width + 0.02, PAD_HEIGHT + 0.01, district.depth + 0.02]}
         geometry={SHARED_EDGES_GEOMETRY}
+        raycast={() => null}
       >
         <lineBasicMaterial
           color={accentColor}
           transparent
-          opacity={emphasizeBorder ? 0.85 : 0.42}
+          opacity={emphasizeBorder ? 0.92 : theme.scene.padBorderOpacity}
         />
       </lineSegments>
 
-      <mesh position={[district.x, PAD_HEIGHT + 0.01, labelZ]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[labelWidth, labelHeight]} />
-        <meshBasicMaterial map={labelTexture} transparent depthWrite={false} />
-      </mesh>
+      {/* Readable floating pill label anchored at front edge of the district */}
+      {showLabels && (
+        <sprite
+          position={[district.x, PAD_HEIGHT + 0.85, labelZ]}
+          scale={[spriteWidth, spriteHeight, 1]}
+          raycast={() => null}
+        >
+          <spriteMaterial
+            map={pillTexture}
+            transparent
+            depthTest={false}
+            sizeAttenuation
+          />
+        </sprite>
+      )}
     </group>
   )
 }
@@ -138,6 +266,7 @@ interface InstancedGroupProps {
   outgoingSet: Set<string>
   incomingSet: Set<string>
   dimmed: boolean
+  theme: StudioTheme
   onHover: (info: HoverInfo | null) => void
   onSelect: (building: BuildingNode) => void
 }
@@ -150,18 +279,25 @@ function InstancedBuildingGroup({
   outgoingSet,
   incomingSet,
   dimmed,
+  theme,
   onHover,
   onSelect,
 }: InstancedGroupProps) {
   const bodyRef = useRef<THREE.InstancedMesh | null>(null)
   const roofRef = useRef<THREE.InstancedMesh | null>(null)
+  const crownRef = useRef<THREE.InstancedMesh | null>(null)
 
   const dummy = useMemo(() => new THREE.Object3D(), [])
   const tempColor = useMemo(() => new THREE.Color(), [])
   const whiteColor = useMemo(() => new THREE.Color('#f8fafc'), [])
-  const dimTint = useMemo(() => new THREE.Color('#1e293b'), [])
+  const dimTint = useMemo(() => new THREE.Color(theme.scene.dimTint), [theme.scene.dimTint])
   const outTint = useMemo(() => new THREE.Color(OUTGOING_COLOR), [])
   const inTint = useMemo(() => new THREE.Color(INCOMING_COLOR), [])
+
+  const tallBuildings = useMemo(
+    () => (dimmed ? [] : buildings.filter((b) => b.height >= 4.2)),
+    [buildings, dimmed],
+  )
 
   useEffect(() => {
     const body = bodyRef.current
@@ -176,7 +312,7 @@ function InstancedBuildingGroup({
       body.setMatrixAt(i, dummy.matrix)
 
       dummy.position.set(b.x, PAD_HEIGHT + b.height + ROOF_HEIGHT / 2, b.z)
-      dummy.scale.set(b.width * 0.9, ROOF_HEIGHT, b.depth * 0.9)
+      dummy.scale.set(b.width * 0.92, ROOF_HEIGHT, b.depth * 0.92)
       dummy.updateMatrix()
       roof.setMatrixAt(i, dummy.matrix)
     }
@@ -188,8 +324,24 @@ function InstancedBuildingGroup({
   }, [buildings, dummy])
 
   useEffect(() => {
+    const crown = crownRef.current
+    if (!crown || tallBuildings.length === 0) return
+
+    for (let i = 0; i < tallBuildings.length; i++) {
+      const b = tallBuildings[i]
+      dummy.position.set(b.x, PAD_HEIGHT + b.height + ROOF_HEIGHT + CROWN_HEIGHT / 2, b.z)
+      dummy.scale.set(b.width * 0.62, CROWN_HEIGHT, b.depth * 0.62)
+      dummy.updateMatrix()
+      crown.setMatrixAt(i, dummy.matrix)
+    }
+    crown.instanceMatrix.needsUpdate = true
+    crown.computeBoundingSphere()
+  }, [tallBuildings, dummy])
+
+  useEffect(() => {
     const body = bodyRef.current
     const roof = roofRef.current
+    const crown = crownRef.current
     if (!body || !roof || buildings.length === 0) return
 
     for (let i = 0; i < buildings.length; i++) {
@@ -204,41 +356,53 @@ function InstancedBuildingGroup({
       if (dimmed && !isHovered) {
         tempColor.lerp(dimTint, 0.72)
       } else if (isSelected) {
-        tempColor.lerp(whiteColor, 0.4)
+        tempColor.lerp(whiteColor, 0.36)
       } else if (isIncoming) {
-        tempColor.lerp(inTint, 0.35)
+        tempColor.lerp(inTint, 0.34)
       } else if (isOutgoing) {
         tempColor.lerp(outTint, 0.3)
       } else if (isHovered) {
-        tempColor.lerp(whiteColor, 0.28)
+        tempColor.lerp(whiteColor, 0.25)
       }
       body.setColorAt(i, tempColor)
 
-      tempColor.set(baseHex).lerp(whiteColor, 0.28)
+      tempColor.set(baseHex).lerp(whiteColor, theme.isLight ? 0.14 : 0.28)
       if (dimmed && !isHovered) {
-        tempColor.lerp(dimTint, 0.8)
+        tempColor.lerp(dimTint, 0.78)
       } else if (isSelected) {
-        tempColor.lerp(whiteColor, 0.55)
-      } else if (isIncoming) {
-        tempColor.copy(inTint).lerp(whiteColor, 0.25)
-      } else if (isOutgoing) {
-        tempColor.copy(outTint).lerp(whiteColor, 0.25)
-      } else if (isHovered) {
         tempColor.lerp(whiteColor, 0.5)
+      } else if (isIncoming) {
+        tempColor.copy(inTint).lerp(whiteColor, 0.22)
+      } else if (isOutgoing) {
+        tempColor.copy(outTint).lerp(whiteColor, 0.22)
+      } else if (isHovered) {
+        tempColor.lerp(whiteColor, 0.45)
       }
       roof.setColorAt(i, tempColor)
+    }
+
+    if (crown && tallBuildings.length > 0) {
+      for (let i = 0; i < tallBuildings.length; i++) {
+        const b = tallBuildings[i]
+        const baseHex = displayColorMap.get(b.id) ?? b.color
+        tempColor.set(baseHex).lerp(whiteColor, theme.isLight ? 0.28 : 0.42)
+        crown.setColorAt(i, tempColor)
+      }
+      if (crown.instanceColor) crown.instanceColor.needsUpdate = true
     }
 
     if (body.instanceColor) body.instanceColor.needsUpdate = true
     if (roof.instanceColor) roof.instanceColor.needsUpdate = true
   }, [
     buildings,
+    tallBuildings,
     displayColorMap,
     hoveredId,
     selectedId,
     outgoingSet,
     incomingSet,
     dimmed,
+    theme.isLight,
     tempColor,
     whiteColor,
     dimTint,
@@ -285,10 +449,10 @@ function InstancedBuildingGroup({
       >
         <meshStandardMaterial
           color="#ffffff"
-          roughness={dimmed ? 0.8 : 0.32}
-          metalness={dimmed ? 0.1 : 0.28}
+          roughness={dimmed ? 0.85 : theme.isLight ? 0.48 : 0.34}
+          metalness={dimmed ? 0.08 : theme.isLight ? 0.12 : 0.28}
           transparent={dimmed}
-          opacity={dimmed ? 0.24 : 1}
+          opacity={dimmed ? theme.scene.dimOpacity : 1}
           depthWrite={!dimmed}
         />
       </instancedMesh>
@@ -297,19 +461,109 @@ function InstancedBuildingGroup({
         key={`${dimmed ? 'dim' : 'act'}-roof-${buildings.length}`}
         ref={roofRef}
         args={[SHARED_BOX_GEOMETRY, undefined, buildings.length]}
+        castShadow={!dimmed}
         raycast={() => null}
       >
         <meshStandardMaterial
           color="#ffffff"
-          roughness={dimmed ? 0.7 : 0.2}
-          metalness={dimmed ? 0.15 : 0.45}
-          emissive={dimmed ? '#090d16' : '#1e293b'}
-          emissiveIntensity={dimmed ? 0.05 : 0.55}
+          roughness={dimmed ? 0.75 : theme.isLight ? 0.35 : 0.22}
+          metalness={dimmed ? 0.1 : theme.isLight ? 0.18 : 0.45}
+          emissive={dimmed || theme.isLight ? '#000000' : '#1e293b'}
+          emissiveIntensity={dimmed || theme.isLight ? 0 : 0.42}
           transparent={dimmed}
-          opacity={dimmed ? 0.2 : 1}
+          opacity={dimmed ? theme.scene.dimOpacity * 0.9 : 1}
           depthWrite={!dimmed}
         />
       </instancedMesh>
+
+      {/* Stepped architectural crown plates on taller skyscrapers */}
+      {!dimmed && tallBuildings.length > 0 && (
+        <instancedMesh
+          key={`crown-${tallBuildings.length}`}
+          ref={crownRef}
+          args={[SHARED_BOX_GEOMETRY, undefined, tallBuildings.length]}
+          castShadow
+          raycast={() => null}
+        >
+          <meshStandardMaterial
+            color="#ffffff"
+            roughness={theme.isLight ? 0.3 : 0.18}
+            metalness={theme.isLight ? 0.22 : 0.52}
+          />
+        </instancedMesh>
+      )}
+    </group>
+  )
+}
+
+/**
+ * Glowing rooftop antennas/beacons on Core Hub files (3+ incoming dependents)
+ * and Entrypoints (index.*, main.*, App.*, router.*, server.*).
+ */
+function LandmarkBeacons({
+  buildings,
+  graph,
+  selectedId,
+  theme,
+}: {
+  buildings: BuildingNode[]
+  graph: DependencyGraph
+  selectedId: string | null
+  theme: StudioTheme
+}) {
+  const beacons = useMemo(() => {
+    const items: Array<{ building: BuildingNode; color: string; spireHeight: number }> = []
+    for (const b of buildings) {
+      if (selectedId && b.id !== selectedId) continue
+      const incoming = graph.importedBy[b.id]?.length ?? 0
+      if (incoming >= 3) {
+        items.push({
+          building: b,
+          color: INCOMING_COLOR,
+          spireHeight: Math.min(2.4, 0.9 + incoming * 0.18),
+        })
+      } else if (b.isEntrypoint) {
+        items.push({
+          building: b,
+          color: OUTGOING_COLOR,
+          spireHeight: 0.95,
+        })
+      }
+    }
+    return items.slice(0, 48)
+  }, [buildings, graph.importedBy, selectedId])
+
+  if (beacons.length === 0) return null
+
+  return (
+    <group>
+      {beacons.map(({ building, color, spireHeight }) => {
+        const crownOffset = building.height >= 4.2 ? CROWN_HEIGHT : 0
+        const baseY = PAD_HEIGHT + building.height + ROOF_HEIGHT + crownOffset
+        return (
+          <group key={`beacon-${building.id}`} position={[building.x, baseY, building.z]}>
+            <mesh
+              position={[0, spireHeight / 2, 0]}
+              scale={[1, spireHeight, 1]}
+              geometry={SHARED_SPIRE_GEOMETRY}
+              raycast={() => null}
+            >
+              <meshStandardMaterial
+                color={theme.isLight ? '#475569' : '#cbd5e1'}
+                metalness={0.6}
+                roughness={0.3}
+              />
+            </mesh>
+            <mesh
+              position={[0, spireHeight + 0.08, 0]}
+              geometry={SHARED_BEACON_GEOMETRY}
+              raycast={() => null}
+            >
+              <meshBasicMaterial color={color} toneMapped={false} />
+            </mesh>
+          </group>
+        )
+      })}
     </group>
   )
 }
@@ -320,6 +574,7 @@ interface BuildingsLayerProps {
   displayColorMap: Map<string, string>
   hoveredId: string | null
   selectedId: string | null
+  theme: StudioTheme
   onHover: (info: HoverInfo | null) => void
   onSelect: (building: BuildingNode) => void
 }
@@ -330,6 +585,7 @@ function BuildingsLayer({
   displayColorMap,
   hoveredId,
   selectedId,
+  theme,
   onHover,
   onSelect,
 }: BuildingsLayerProps) {
@@ -406,6 +662,7 @@ function BuildingsLayer({
         outgoingSet={outgoingSet}
         incomingSet={incomingSet}
         dimmed
+        theme={theme}
         onHover={onHover}
         onSelect={onSelect}
       />
@@ -418,12 +675,20 @@ function BuildingsLayer({
         outgoingSet={outgoingSet}
         incomingSet={incomingSet}
         dimmed={false}
+        theme={theme}
         onHover={onHover}
         onSelect={onSelect}
       />
 
+      <LandmarkBeacons
+        buildings={buildings}
+        graph={graph}
+        selectedId={selectedId}
+        theme={theme}
+      />
+
       {connectedHighlights.map(({ building, color }) => {
-        const ringRadius = Math.max(building.width, building.depth) * 0.82
+        const ringRadius = Math.max(building.width, building.depth) * 0.84
         return (
           <group key={`conn-${building.id}`}>
             <mesh
@@ -435,7 +700,7 @@ function BuildingsLayer({
               <meshBasicMaterial
                 color={color}
                 transparent
-                opacity={0.78}
+                opacity={0.85}
                 side={THREE.DoubleSide}
                 toneMapped={false}
               />
@@ -446,7 +711,7 @@ function BuildingsLayer({
               geometry={SHARED_EDGES_GEOMETRY}
               raycast={() => null}
             >
-              <lineBasicMaterial color={color} transparent opacity={0.7} />
+              <lineBasicMaterial color={color} transparent opacity={0.78} />
             </lineSegments>
           </group>
         )
@@ -455,55 +720,80 @@ function BuildingsLayer({
       {hoveredBuilding && (
         <HoverHighlight
           building={hoveredBuilding}
-          color={displayColorMap.get(hoveredBuilding.id) ?? LANGUAGE_PALETTE[hoveredBuilding.file.category].emissive}
+          color={
+            displayColorMap.get(hoveredBuilding.id) ??
+            LANGUAGE_PALETTE[hoveredBuilding.file.category].emissive
+          }
+          isLight={theme.isLight}
         />
       )}
       {selectedBuilding && (
         <SelectedHighlight
           building={selectedBuilding}
-          color={displayColorMap.get(selectedBuilding.id) ?? LANGUAGE_PALETTE[selectedBuilding.file.category].emissive}
+          color={
+            displayColorMap.get(selectedBuilding.id) ??
+            LANGUAGE_PALETTE[selectedBuilding.file.category].emissive
+          }
+          isLight={theme.isLight}
         />
       )}
     </group>
   )
 }
 
-function HoverHighlight({ building, color }: { building: BuildingNode; color: string }) {
+function HoverHighlight({
+  building,
+  color,
+  isLight,
+}: {
+  building: BuildingNode
+  color: string
+  isLight: boolean
+}) {
   const centerY = PAD_HEIGHT + building.height / 2
 
   return (
     <group>
       <mesh
         position={[building.x, centerY, building.z]}
-        scale={[building.width * 1.05, building.height + 0.06, building.depth * 1.05]}
+        scale={[building.width * 1.06, building.height + 0.08, building.depth * 1.06]}
         geometry={SHARED_BOX_GEOMETRY}
         raycast={() => null}
       >
         <meshStandardMaterial
           color={color}
           emissive={color}
-          emissiveIntensity={1.15}
+          emissiveIntensity={isLight ? 0.5 : 1.15}
           transparent
-          opacity={0.26}
+          opacity={0.24}
           depthWrite={false}
         />
       </mesh>
       <lineSegments
         position={[building.x, centerY, building.z]}
-        scale={[building.width * 1.07, building.height + 0.08, building.depth * 1.07]}
+        scale={[building.width * 1.08, building.height + 0.1, building.depth * 1.08]}
         geometry={SHARED_EDGES_GEOMETRY}
         raycast={() => null}
       >
-        <lineBasicMaterial color="#e0f2fe" transparent opacity={0.95} />
+        <lineBasicMaterial color={isLight ? '#0969da' : '#e0f2fe'} transparent opacity={0.95} />
       </lineSegments>
     </group>
   )
 }
 
-function SelectedHighlight({ building, color }: { building: BuildingNode; color: string }) {
+function SelectedHighlight({
+  building,
+  color,
+  isLight,
+}: {
+  building: BuildingNode
+  color: string
+  isLight: boolean
+}) {
   const ringRef = useRef<THREE.Mesh | null>(null)
   const beaconRef = useRef<THREE.Mesh | null>(null)
   const centerY = PAD_HEIGHT + building.height / 2
+  const outlineColor = isLight ? '#0969da' : '#e0f2fe'
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime()
@@ -513,34 +803,35 @@ function SelectedHighlight({ building, color }: { building: BuildingNode; color:
     }
     if (beaconRef.current) {
       const mat = beaconRef.current.material as THREE.MeshStandardMaterial
-      mat.emissiveIntensity = 1.25 + Math.sin(t * 3.4) * 0.45
+      mat.emissiveIntensity = (isLight ? 0.8 : 1.3) + Math.sin(t * 3.4) * 0.4
     }
   })
 
-  const ringRadius = Math.max(building.width, building.depth) * 0.92
+  const ringRadius = Math.max(building.width, building.depth) * 0.94
+  const crownOffset = building.height >= 4.2 ? CROWN_HEIGHT : 0
 
   return (
     <group>
       <lineSegments
         position={[building.x, centerY, building.z]}
-        scale={[building.width * 1.09, building.height + 0.12, building.depth * 1.09]}
+        scale={[building.width * 1.1, building.height + 0.14, building.depth * 1.1]}
         geometry={SHARED_EDGES_GEOMETRY}
         raycast={() => null}
       >
-        <lineBasicMaterial color="#e0f2fe" />
+        <lineBasicMaterial color={outlineColor} />
       </lineSegments>
 
       <mesh
         ref={beaconRef}
-        position={[building.x, PAD_HEIGHT + building.height + ROOF_HEIGHT + 0.08, building.z]}
-        scale={[building.width * 0.88, 0.11, building.depth * 0.88]}
+        position={[building.x, PAD_HEIGHT + building.height + ROOF_HEIGHT + crownOffset + 0.08, building.z]}
+        scale={[building.width * 0.65, 0.11, building.depth * 0.65]}
         geometry={SHARED_BOX_GEOMETRY}
         raycast={() => null}
       >
         <meshStandardMaterial
           color="#f8fafc"
           emissive={color}
-          emissiveIntensity={1.5}
+          emissiveIntensity={1.4}
           toneMapped={false}
         />
       </mesh>
@@ -553,7 +844,7 @@ function SelectedHighlight({ building, color }: { building: BuildingNode; color:
       >
         <ringGeometry args={[ringRadius * 0.85, ringRadius, 36]} />
         <meshBasicMaterial
-          color="#e0f2fe"
+          color={outlineColor}
           transparent
           opacity={0.92}
           side={THREE.DoubleSide}
@@ -592,12 +883,12 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey, autoOrbit }: Came
   const animRef = useRef<CameraAnim | null>(null)
 
   const overviewGoal = useMemo(() => {
-    const r = Math.max(16, layout.bounds.radius)
+    const r = Math.max(18, layout.bounds.radius)
     return {
-      pos: new THREE.Vector3(r * 1.08, r * 0.92, r * 1.18),
+      pos: new THREE.Vector3(r * 1.06, r * 0.86, r * 1.15),
       target: new THREE.Vector3(
         layout.bounds.centerX,
-        Math.min(2.2, layout.bounds.maxHeight * 0.2),
+        Math.min(2.4, layout.bounds.maxHeight * 0.22),
         layout.bounds.centerZ,
       ),
     }
@@ -626,18 +917,18 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey, autoOrbit }: Came
     if (focusTarget.kind === 'building') {
       const b = focusTarget.building
       const targetY = PAD_HEIGHT + b.height * 0.55
-      const dist = Math.max(9.5, Math.min(24, b.height * 1.35 + 8.5))
+      const dist = Math.max(10, Math.min(26, b.height * 1.35 + 8.5))
       startTransition(
-        new THREE.Vector3(b.x + dist * 0.72, targetY + dist * 0.62, b.z + dist * 0.85),
+        new THREE.Vector3(b.x + dist * 0.72, targetY + dist * 0.6, b.z + dist * 0.84),
         new THREE.Vector3(b.x, targetY, b.z),
         FLY_DURATION_SECONDS,
       )
     } else {
       const d = focusTarget.district
-      const span = Math.max(d.width, d.depth, 8)
-      const dist = span * 1.45
+      const span = Math.max(d.width, d.depth, 9)
+      const dist = span * 1.4
       startTransition(
-        new THREE.Vector3(d.x + dist * 0.7, dist * 0.8, d.z + dist * 0.85),
+        new THREE.Vector3(d.x + dist * 0.68, dist * 0.78, d.z + dist * 0.84),
         new THREE.Vector3(d.x, 1.2, d.z),
         FLY_DURATION_SECONDS,
       )
@@ -684,7 +975,7 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey, autoOrbit }: Came
       autoRotate={autoOrbit}
       autoRotateSpeed={0.65}
       minDistance={3}
-      maxDistance={Math.max(120, layout.bounds.radius * 4.2)}
+      maxDistance={Math.max(140, layout.bounds.radius * 4.4)}
       maxPolarAngle={Math.PI / 2 - 0.04}
       minPolarAngle={0.12}
     />
@@ -721,7 +1012,9 @@ interface CitySceneProps {
   graph: DependencyGraph
   repoKey: string
   repoSlug: string
+  theme: StudioTheme
   colorMode: CityColorMode
+  showLabels: boolean
   hoveredId: string | null
   selectedId: string | null
   arcViewMode: ArcViewMode
@@ -738,7 +1031,9 @@ export function CityScene({
   graph,
   repoKey,
   repoSlug,
+  theme,
   colorMode,
+  showLabels,
   hoveredId,
   selectedId,
   arcViewMode,
@@ -773,7 +1068,6 @@ export function CityScene({
       return map
     }
 
-    // Risk Heatmap mode: cool teal -> amber -> crimson based on incoming dependents * 3 + log(size)
     let minScore = Infinity
     let maxScore = -Infinity
     const scores: Array<[string, number]> = []
@@ -794,40 +1088,46 @@ export function CityScene({
   }, [colorMode, layout.buildings, districtColorMap, graph.importedBy])
 
   const initialPos = useMemo(() => {
-    const r = Math.max(16, bounds.radius)
-    return [r * 1.08, r * 0.92, r * 1.18] as [number, number, number]
+    const r = Math.max(18, bounds.radius)
+    return [r * 1.06, r * 0.86, r * 1.15] as [number, number, number]
   }, [bounds.radius])
 
   return (
     <div className="h-full w-full">
       <Canvas
-        shadows
+        shadows="percentage"
         dpr={[1, 2]}
-        camera={{ fov: 42, near: 0.2, far: 900, position: initialPos }}
+        camera={{ fov: 42, near: 0.2, far: 1200, position: initialPos }}
         gl={{
           antialias: true,
           preserveDrawingBuffer: true,
           toneMapping: THREE.ACESFilmicToneMapping,
-          toneMappingExposure: 1.08,
+          toneMappingExposure: theme.isLight ? 1.02 : 1.14,
         }}
         onPointerMissed={() => onSelect(null)}
       >
-        <color attach="background" args={['#090d16']} />
-        <fog attach="fog" args={['#090d16', bounds.radius * 1.9, bounds.radius * 4.8]} />
+        <color attach="background" args={[theme.scene.background]} />
+        <fog attach="fog" args={[theme.scene.fogColor, bounds.radius * 2.1, bounds.radius * 5.2]} />
 
-        <ambientLight intensity={0.34} color="#cbd5e1" />
-        <hemisphereLight args={['#93c5fd', '#0f172a', 0.58]} />
+        {/* Multi-color atmospheric sky dome */}
+        <SkyDome theme={theme} radius={Math.max(40, bounds.radius)} />
+
+        {/* Theme-calibrated architectural lighting */}
+        <ambientLight intensity={theme.scene.ambientIntensity} color={theme.scene.ambientColor} />
+        <hemisphereLight
+          args={[theme.scene.hemiSky, theme.scene.hemiGround, theme.scene.hemiIntensity]}
+        />
 
         <directionalLight
-          position={[bounds.radius * 0.95, bounds.radius * 1.45, bounds.radius * 0.7]}
-          intensity={1.35}
-          color="#f8fafc"
+          position={[bounds.radius * 0.95, bounds.radius * 1.45, bounds.radius * 0.72]}
+          intensity={theme.scene.keyIntensity}
+          color={theme.scene.keyColor}
           castShadow
           shadow-mapSize={[2048, 2048]}
-          shadow-camera-left={-bounds.radius * 1.3}
-          shadow-camera-right={bounds.radius * 1.3}
-          shadow-camera-top={bounds.radius * 1.3}
-          shadow-camera-bottom={-bounds.radius * 1.3}
+          shadow-camera-left={-bounds.radius * 1.35}
+          shadow-camera-right={bounds.radius * 1.35}
+          shadow-camera-top={bounds.radius * 1.35}
+          shadow-camera-bottom={-bounds.radius * 1.35}
           shadow-camera-near={1}
           shadow-camera-far={bounds.radius * 4.5}
           shadow-bias={-0.0005}
@@ -835,36 +1135,41 @@ export function CityScene({
 
         <directionalLight
           position={[-bounds.radius * 1.1, bounds.radius * 0.65, -bounds.radius * 0.9]}
-          intensity={0.55}
-          color="#60a5fa"
+          intensity={theme.scene.rimIntensity}
+          color={theme.scene.rimColor}
         />
         <directionalLight
-          position={[0, bounds.radius * 0.35, -bounds.radius * 1.3]}
-          intensity={0.28}
-          color="#a78bfa"
+          position={[0, bounds.radius * 0.4, -bounds.radius * 1.3]}
+          intensity={theme.scene.fillIntensity}
+          color={theme.scene.fillColor}
         />
 
+        {/* Ground plane receiving soft shadows */}
         <mesh
           rotation={[-Math.PI / 2, 0, 0]}
           position={[0, -0.02, 0]}
           receiveShadow
           onClick={() => onSelect(null)}
         >
-          <planeGeometry args={[bounds.radius * 14, bounds.radius * 14]} />
-          <meshStandardMaterial color="#090d16" roughness={0.95} metalness={0.08} />
+          <planeGeometry args={[bounds.radius * 16, bounds.radius * 16]} />
+          <meshStandardMaterial
+            color={theme.scene.groundColor}
+            roughness={theme.isLight ? 0.96 : 0.92}
+            metalness={theme.isLight ? 0.02 : 0.08}
+          />
         </mesh>
 
         <Grid
           position={[0, 0.005, 0]}
-          args={[bounds.radius * 6, bounds.radius * 6]}
+          args={[bounds.radius * 7, bounds.radius * 7]}
           cellSize={2}
           cellThickness={0.55}
-          cellColor="#1e293b"
+          cellColor={theme.scene.gridCell}
           sectionSize={10}
           sectionThickness={1.05}
-          sectionColor="#334155"
-          fadeDistance={bounds.radius * 3.1}
-          fadeStrength={1.6}
+          sectionColor={theme.scene.gridSection}
+          fadeDistance={bounds.radius * 3.2}
+          fadeStrength={1.65}
           infiniteGrid
         />
 
@@ -879,6 +1184,8 @@ export function CityScene({
               district={district}
               accentColor={accentColor}
               emphasizeBorder={colorMode === 'districts'}
+              theme={theme}
+              showLabels={showLabels}
             />
           )
         })}
@@ -889,6 +1196,7 @@ export function CityScene({
           displayColorMap={displayColorMap}
           hoveredId={hoveredId}
           selectedId={selectedId}
+          theme={theme}
           onHover={onHover}
           onSelect={(building) => onSelect(building)}
         />
@@ -898,6 +1206,8 @@ export function CityScene({
           graph={graph}
           selectedId={selectedId}
           arcViewMode={arcViewMode}
+          webColor={theme.scene.arcWebColor}
+          webOpacity={theme.scene.arcWebOpacity}
         />
 
         <CameraRig

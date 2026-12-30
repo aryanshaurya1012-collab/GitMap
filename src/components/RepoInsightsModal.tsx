@@ -125,7 +125,7 @@ export function RepoInsightsModal({
               <div className="flex h-3 w-full overflow-hidden rounded-full bg-slate-900">
                 {report.languageBreakdown.map((item) => (
                   <div
-                    key={item.category}
+                    key={item.label}
                     style={{
                       width: `${Math.max(1.5, item.percent)}%`,
                       backgroundColor: item.color,
@@ -136,7 +136,7 @@ export function RepoInsightsModal({
               </div>
               <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5">
                 {report.languageBreakdown.map((item) => (
-                  <div key={item.category} className="flex items-center gap-1.5 text-xs">
+                  <div key={item.label} className="flex items-center gap-1.5 text-xs">
                     <span
                       className="h-2.5 w-2.5 rounded-sm"
                       style={{ backgroundColor: item.color }}

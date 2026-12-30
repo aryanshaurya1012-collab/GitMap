@@ -107,6 +107,8 @@ interface DependencyArcsProps {
   graph: DependencyGraph
   selectedId: string | null
   arcViewMode: ArcViewMode
+  webColor: string
+  webOpacity: number
 }
 
 export function DependencyArcs({
@@ -114,6 +116,8 @@ export function DependencyArcs({
   graph,
   selectedId,
   arcViewMode,
+  webColor,
+  webOpacity,
 }: DependencyArcsProps) {
   const buildingMap = useMemo(() => {
     const map = new Map<string, BuildingNode>()
@@ -191,10 +195,10 @@ export function DependencyArcs({
           start={arc.start}
           mid={arc.mid}
           end={arc.end}
-          color="#60a5fa"
-          lineWidth={0.9}
+          color={webColor}
+          lineWidth={0.95}
           transparent
-          opacity={selectedId ? 0.08 : 0.2}
+          opacity={selectedId ? webOpacity * 0.42 : webOpacity}
           depthWrite={false}
           raycast={() => null}
         />

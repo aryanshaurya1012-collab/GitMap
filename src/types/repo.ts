@@ -1,3 +1,5 @@
+export type ThemeId = 'aurora' | 'light' | 'blueprint' | 'obsidian'
+
 export type LanguageCategory =
   | 'typescript'
   | 'javascript'
@@ -27,7 +29,9 @@ export interface RepoMeta {
   fullName: string
   description: string | null
   defaultBranch: string
-  stars: number
+  stars: number | null
+  forksCount?: number
+  openIssuesCount?: number
   primaryLanguage: string | null
   htmlUrl: string
   isDemo: boolean
@@ -53,6 +57,7 @@ export interface BuildingNode {
   height: number
   district: string
   color: string
+  isEntrypoint: boolean
 }
 
 export interface DistrictNode {
@@ -126,13 +131,9 @@ export interface DependencyEdge {
 }
 
 export interface DependencyGraph {
-  /** Map from file path -> outgoing resolved file paths it imports */
   imports: Record<string, string[]>
-  /** Map from file path -> incoming file paths that depend on it (blast radius) */
   importedBy: Record<string, string[]>
-  /** Per-file parsed metadata */
   analyses: Record<string, ParsedFileAnalysis>
-  /** Deduplicated directed edges for city-wide roads rendering */
   edges: DependencyEdge[]
   scannedCount: number
   scannableTotal: number
@@ -173,7 +174,6 @@ export interface RankedRiskFile {
 }
 
 export interface LanguageBreakdownItem {
-  category: LanguageCategory
   label: string
   color: string
   count: number
