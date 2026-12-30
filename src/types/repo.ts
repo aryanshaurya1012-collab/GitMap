@@ -103,3 +103,46 @@ export interface LanguagePaletteItem {
   color: string
   emissive: string
 }
+
+export type ExportKind = 'default' | 'function' | 'const' | 'class' | 'interface' | 'type' | 'enum'
+
+export interface ExportSymbol {
+  name: string
+  kind: ExportKind
+}
+
+export interface ParsedFileAnalysis {
+  path: string
+  loc: number
+  totalLines: number
+  imports: string[]
+  externalPackages: string[]
+  exports: ExportSymbol[]
+}
+
+export interface DependencyEdge {
+  from: string
+  to: string
+}
+
+export interface DependencyGraph {
+  /** Map from file path -> outgoing resolved file paths it imports */
+  imports: Record<string, string[]>
+  /** Map from file path -> incoming file paths that depend on it (blast radius) */
+  importedBy: Record<string, string[]>
+  /** Per-file parsed metadata */
+  analyses: Record<string, ParsedFileAnalysis>
+  /** Deduplicated directed edges for city-wide roads rendering */
+  edges: DependencyEdge[]
+  scannedCount: number
+  scannableTotal: number
+}
+
+export interface ScanProgress {
+  status: 'idle' | 'scanning' | 'done' | 'error'
+  completed: number
+  total: number
+  error?: string
+}
+
+export type ArcViewMode = 'focus' | 'all'

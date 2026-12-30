@@ -1,5 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Info, KeyRound, RotateCcw, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  Crosshair,
+  Info,
+  KeyRound,
+  Loader2,
+  Network,
+  Radar,
+  RotateCcw,
+  X,
+} from 'lucide-react'
 import { DEMO_REPO } from './data/demoRepo'
 import { buildCityLayout } from './lib/cityLayout'
 import {
@@ -8,11 +18,27 @@ import {
   getSavedToken,
   saveToken,
 } from './lib/github'
-import type { BuildingNode, HoverInfo, RepoData } from './types/repo'
+import {
+  MAX_SCAN_FILES,
+  assembleDependencyGraph,
+  buildDemoDependencyGraph,
+  createEmptyDependencyGraph,
+  getScannableFiles,
+  scanRepositoryDependencies,
+} from './lib/importParser'
+import type {
+  ArcViewMode,
+  BuildingNode,
+  DependencyGraph,
+  HoverInfo,
+  ParsedFileAnalysis,
+  RepoData,
+  ScanProgress,
+} from './types/repo'
 import { CityScene } from './components/CityScene'
 import { TopBar } from './components/TopBar'
 import { Legend } from './components/Legend'
-import { FilePanel } from './components/FilePanel'
+import { FileInspector } from './components/FileInspector'
 import { HoverTooltip } from './components/HoverTooltip'
 
 interface BannerError {
@@ -33,13 +59,103 @@ export function App() {
     null,
   )
   const [resetNonce, setResetNonce] = useState(0)
+  const [arcViewMode, setArcViewMode] = useState<ArcViewMode>('focus')
+
+  // Dependency graph initialized synchronously for the bundled Demo Repo
+  const [graph, setGraph] = useState<DependencyGraph>(() =>
+    buildDemoDependencyGraph(DEMO_REPO.files),
+  )
+  const [scanProgress, setScanProgress] = useState<ScanProgress>(() => ({
+    status: 'done',
+    completed: DEMO_REPO.files.length,
+    total: DEMO_REPO.files.length,
+  }))
+  const scanAbortRef = useRef<AbortController | null>(null)
 
   const layout = useMemo(() => buildCityLayout(repoData.files), [repoData.files])
+  const knownPaths = useMemo(() => new Set(repoData.files.map((f) => f.path)), [repoData.files])
 
   const selectedBuilding = useMemo(
     () => (selectedId ? layout.buildings.find((b) => b.id === selectedId) ?? null : null),
     [layout.buildings, selectedId],
   )
+
+  const scannableCount = useMemo(
+    () => getScannableFiles(repoData.files, MAX_SCAN_FILES).length,
+    [repoData.files],
+  )
+
+  const abortActiveScan = useCallback(() => {
+    if (scanAbortRef.current) {
+      scanAbortRef.current.abort()
+      scanAbortRef.current = null
+    }
+  }, [])
+
+  const runDependencyScan = useCallback(
+    async (data: RepoData) => {
+      abortActiveScan()
+
+      if (data.meta.isDemo) {
+        const demoGraph = buildDemoDependencyGraph(data.files)
+        setGraph(demoGraph)
+        setScanProgress({
+          status: 'done',
+          completed: demoGraph.scannedCount,
+          total: demoGraph.scannedCount,
+        })
+        return
+      }
+
+      const targets = getScannableFiles(data.files, MAX_SCAN_FILES)
+      if (targets.length === 0) {
+        setGraph(createEmptyDependencyGraph(0))
+        setScanProgress({ status: 'done', completed: 0, total: 0 })
+        return
+      }
+
+      const controller = new AbortController()
+      scanAbortRef.current = controller
+      setGraph(createEmptyDependencyGraph(targets.length))
+      setScanProgress({ status: 'scanning', completed: 0, total: targets.length })
+
+      try {
+        const finalGraph = await scanRepositoryDependencies(data.meta, data.files, {
+          signal: controller.signal,
+          limit: MAX_SCAN_FILES,
+          onProgress: (completed, total, partial) => {
+            if (controller.signal.aborted) return
+            setGraph(partial)
+            setScanProgress({ status: 'scanning', completed, total })
+          },
+        })
+        if (controller.signal.aborted) return
+        setGraph(finalGraph)
+        setScanProgress({
+          status: 'done',
+          completed: finalGraph.scannedCount,
+          total: targets.length,
+        })
+      } catch (err) {
+        if (controller.signal.aborted) return
+        setScanProgress({
+          status: 'error',
+          completed: 0,
+          total: targets.length,
+          error: err instanceof Error ? err.message : 'Scan failed',
+        })
+      } finally {
+        if (scanAbortRef.current === controller) {
+          scanAbortRef.current = null
+        }
+      }
+    },
+    [abortActiveScan],
+  )
+
+  useEffect(() => {
+    return () => abortActiveScan()
+  }, [abortActiveScan])
 
   const handleSaveToken = useCallback((nextToken: string) => {
     const trimmed = nextToken.trim()
@@ -48,6 +164,7 @@ export function App() {
   }, [])
 
   const handleLoadDemo = useCallback(() => {
+    abortActiveScan()
     setError(null)
     setRepoData(DEMO_REPO)
     setInputValue('')
@@ -55,10 +172,19 @@ export function App() {
     setHover(null)
     setFocusTarget(null)
     setResetNonce((n) => n + 1)
-  }, [])
+
+    const demoGraph = buildDemoDependencyGraph(DEMO_REPO.files)
+    setGraph(demoGraph)
+    setScanProgress({
+      status: 'done',
+      completed: demoGraph.scannedCount,
+      total: demoGraph.scannedCount,
+    })
+  }, [abortActiveScan])
 
   const handleSubmitRepo = useCallback(
     async (rawInput: string) => {
+      abortActiveScan()
       setLoading(true)
       setError(null)
       setHover(null)
@@ -70,6 +196,8 @@ export function App() {
         setSelectedId(null)
         setFocusTarget(null)
         setResetNonce((n) => n + 1)
+        // Automatically kick off lightweight background Blast Radius scan (up to 60 files)
+        void runDependencyScan(fetched)
       } catch (err) {
         if (err instanceof GitHubError) {
           setError({ message: err.message, isRateLimit: err.isRateLimit })
@@ -85,7 +213,7 @@ export function App() {
         setLoading(false)
       }
     },
-    [token],
+    [token, abortActiveScan, runDependencyScan],
   )
 
   const handleSelectBuilding = useCallback((building: BuildingNode | null) => {
@@ -97,12 +225,29 @@ export function App() {
     setFocusTarget({ building, nonce: Date.now() })
   }, [])
 
+  const handleSelectPath = useCallback(
+    (path: string) => {
+      const target = layout.buildings.find((b) => b.id === path)
+      if (!target) return
+      setSelectedId(target.id)
+      setFocusTarget({ building: target, nonce: Date.now() })
+    },
+    [layout.buildings],
+  )
+
+  const handleFileAnalyzed = useCallback((analysis: ParsedFileAnalysis) => {
+    setGraph((prev) => {
+      if (prev.analyses[analysis.path]) return prev
+      const nextAnalyses = { ...prev.analyses, [analysis.path]: analysis }
+      return assembleDependencyGraph(nextAnalyses, Math.max(prev.scannableTotal, Object.keys(nextAnalyses).length))
+    })
+  }, [])
+
   const handleResetCamera = useCallback(() => {
     setFocusTarget(null)
     setResetNonce((n) => n + 1)
   }, [])
 
-  // Keyboard shortcut: Escape closes FilePanel, R resets camera
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
@@ -118,15 +263,19 @@ export function App() {
   }, [handleResetCamera])
 
   const repoKey = `${repoData.meta.isDemo ? 'demo' : 'gh'}-${repoData.meta.fullName}-${repoData.meta.defaultBranch}`
+  const scanPercent =
+    scanProgress.total > 0 ? Math.min(100, Math.round((scanProgress.completed / scanProgress.total) * 100)) : 0
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#090d16] text-slate-100">
       {/* 3D Canvas */}
       <CityScene
         layout={layout}
+        graph={graph}
         repoKey={repoKey}
         hoveredId={hover?.building.id ?? null}
         selectedId={selectedId}
+        arcViewMode={arcViewMode}
         focusTarget={focusTarget}
         resetNonce={resetNonce}
         onHover={setHover}
@@ -195,7 +344,7 @@ export function App() {
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             Offline Demo City — <span className="font-mono text-emerald-100">{repoData.meta.fullName}</span>
             <span className="hidden text-emerald-300/70 sm:inline">
-              · Enter any public GitHub repo above
+              · {graph.edges.length} live dependency arcs ready
             </span>
           </div>
         )}
@@ -214,25 +363,105 @@ export function App() {
       {/* Bottom-left Legend & Stats */}
       <Legend layout={layout} />
 
-      {/* Reset Camera Button */}
-      <button
-        type="button"
-        onClick={handleResetCamera}
-        className={`pointer-events-auto fixed bottom-4 z-20 flex items-center gap-1.5 rounded-xl glass-panel px-3 py-2 text-xs font-medium text-slate-200 transition-all hover:border-sky-400/40 hover:text-white ${
-          selectedBuilding ? 'right-[372px] hidden sm:flex' : 'right-4'
+      {/* Bottom HUD Controls (Arc Mode, Blast Radius Scanner, Reset Camera) */}
+      <div
+        className={`pointer-events-auto fixed bottom-4 z-20 flex flex-wrap items-center justify-end gap-2 transition-all ${
+          selectedBuilding ? 'right-[416px] hidden md:flex' : 'right-4'
         }`}
-        title="Reset camera overview (R)"
       >
-        <RotateCcw className="h-3.5 w-3.5 text-sky-400" />
-        Reset Camera
-      </button>
+        {/* Dependency Scan Pill / Button */}
+        {scanProgress.status === 'scanning' ? (
+          <div className="flex items-center gap-2.5 rounded-xl glass-panel px-3 py-2 text-[11px] text-sky-200">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+            <span className="font-mono">
+              Scanning {scanProgress.completed}/{scanProgress.total}
+            </span>
+            <div className="h-1.5 w-16 overflow-hidden rounded-full bg-white/10">
+              <div
+                className="h-full rounded-full bg-sky-400 transition-all duration-150"
+                style={{ width: `${scanPercent}%` }}
+              />
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void runDependencyScan(repoData)}
+            className="flex items-center gap-1.5 rounded-xl glass-panel px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-amber-400/40 hover:text-white"
+            title={
+              repoData.meta.isDemo
+                ? 'Demo dependency graph is built offline'
+                : `Scan top ${scannableCount} source files for imports & blast radius`
+            }
+          >
+            <Radar
+              className={`h-3.5 w-3.5 ${
+                graph.edges.length > 0 ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            />
+            {graph.scannedCount > 0 ? (
+              <span className="font-mono text-[11px]">
+                {graph.edges.length} links
+                <span className="ml-1 hidden text-slate-400 xl:inline">
+                  ({graph.scannedCount} scanned)
+                </span>
+              </span>
+            ) : (
+              'Scan Dependencies'
+            )}
+          </button>
+        )}
 
-      {/* Right-side File Inspector Panel */}
-      <FilePanel
+        {/* Focus Selected vs Show All Roads Toggle */}
+        <div className="flex items-center rounded-xl glass-panel p-1 text-[11px] font-medium">
+          <button
+            type="button"
+            onClick={() => setArcViewMode('focus')}
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
+              arcViewMode === 'focus'
+                ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Crosshair className="h-3 w-3" />
+            Focus Selected
+          </button>
+          <button
+            type="button"
+            onClick={() => setArcViewMode('all')}
+            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
+              arcViewMode === 'all'
+                ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Network className="h-3 w-3" />
+            Show All Roads
+          </button>
+        </div>
+
+        {/* Reset Camera Button */}
+        <button
+          type="button"
+          onClick={handleResetCamera}
+          className="flex items-center gap-1.5 rounded-xl glass-panel px-3 py-2 text-xs font-medium text-slate-200 transition hover:border-sky-400/40 hover:text-white"
+          title="Reset camera overview (R)"
+        >
+          <RotateCcw className="h-3.5 w-3.5 text-sky-400" />
+          Reset
+        </button>
+      </div>
+
+      {/* Right-side Upgraded File Inspector Drawer */}
+      <FileInspector
         building={selectedBuilding}
         repoMeta={repoData.meta}
+        knownPaths={knownPaths}
+        graph={graph}
         onClose={() => setSelectedId(null)}
+        onSelectPath={handleSelectPath}
         onFocusBuilding={(b) => setFocusTarget({ building: b, nonce: Date.now() })}
+        onFileAnalyzed={handleFileAnalyzed}
       />
 
       {/* Hover Tooltip */}

@@ -4,16 +4,29 @@ import type { ThreeEvent } from '@react-three/fiber'
 import { Grid, OrbitControls } from '@react-three/drei'
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib'
 import * as THREE from 'three'
-import type { BuildingNode, CityLayout, DistrictNode, HoverInfo } from '../types/repo'
+import type {
+  ArcViewMode,
+  BuildingNode,
+  CityLayout,
+  DependencyGraph,
+  DistrictNode,
+  HoverInfo,
+} from '../types/repo'
 import { LANGUAGE_PALETTE } from '../lib/format'
+import { DependencyArcs, INCOMING_COLOR, OUTGOING_COLOR } from './DependencyArcs'
 
 const PAD_HEIGHT = 0.22
 const ROOF_HEIGHT = 0.085
+const FLY_DURATION_SECONDS = 0.62
 
 const SHARED_BOX_GEOMETRY = new THREE.BoxGeometry(1, 1, 1)
 const SHARED_EDGES_GEOMETRY = new THREE.EdgesGeometry(SHARED_BOX_GEOMETRY)
 
-function createDistrictLabelTexture(name: string, fileCount: number, accentColor: string): THREE.CanvasTexture {
+function createDistrictLabelTexture(
+  name: string,
+  fileCount: number,
+  accentColor: string,
+): THREE.CanvasTexture {
   const width = 512
   const height = 96
   const canvas = document.createElement('canvas')
@@ -24,19 +37,16 @@ function createDistrictLabelTexture(name: string, fileCount: number, accentColor
   if (ctx) {
     ctx.clearRect(0, 0, width, height)
 
-    // Subtle dark pill backing
     ctx.fillStyle = 'rgba(15, 23, 42, 0.85)'
     ctx.beginPath()
     ctx.roundRect(10, 12, width - 20, height - 24, 16)
     ctx.fill()
 
-    // Left accent dot
     ctx.fillStyle = accentColor
     ctx.beginPath()
     ctx.arc(38, height / 2, 8, 0, Math.PI * 2)
     ctx.fill()
 
-    // Folder label text
     const displayName = name === 'root' ? 'root' : `${name}/`
     const truncated = displayName.length > 18 ? `${displayName.slice(0, 16)}…` : displayName
     ctx.font = '700 32px "JetBrains Mono", Consolas, monospace'
@@ -45,7 +55,6 @@ function createDistrictLabelTexture(name: string, fileCount: number, accentColor
     ctx.textAlign = 'left'
     ctx.fillText(truncated, 60, height / 2 + 1)
 
-    // File count badge on right
     const countText = `${fileCount}`
     ctx.font = '600 26px "JetBrains Mono", Consolas, monospace'
     ctx.fillStyle = '#94a3b8'
@@ -60,11 +69,7 @@ function createDistrictLabelTexture(name: string, fileCount: number, accentColor
   return texture
 }
 
-interface DistrictPadProps {
-  district: DistrictNode
-}
-
-function DistrictPad({ district }: DistrictPadProps) {
+function DistrictPad({ district }: { district: DistrictNode }) {
   const labelTexture = useMemo(
     () => createDistrictLabelTexture(district.name, district.fileCount, district.accentColor),
     [district.name, district.fileCount, district.accentColor],
@@ -82,7 +87,6 @@ function DistrictPad({ district }: DistrictPadProps) {
 
   return (
     <group>
-      {/* Raised slate foundation slab */}
       <mesh
         position={[district.x, PAD_HEIGHT / 2, district.z]}
         scale={[district.width, PAD_HEIGHT, district.depth]}
@@ -92,20 +96,15 @@ function DistrictPad({ district }: DistrictPadProps) {
         <meshStandardMaterial color="#111827" roughness={0.86} metalness={0.22} />
       </mesh>
 
-      {/* Subtle glowing perimeter outline */}
       <lineSegments
         position={[district.x, PAD_HEIGHT / 2 + 0.004, district.z]}
         scale={[district.width + 0.01, PAD_HEIGHT + 0.01, district.depth + 0.01]}
         geometry={SHARED_EDGES_GEOMETRY}
       >
-        <lineBasicMaterial color={district.dominantColor} transparent opacity={0.45} />
+        <lineBasicMaterial color={district.dominantColor} transparent opacity={0.42} />
       </lineSegments>
 
-      {/* Flat high-DPI folder name plate */}
-      <mesh
-        position={[district.x, PAD_HEIGHT + 0.01, labelZ]}
-        rotation={[-Math.PI / 2, 0, 0]}
-      >
+      <mesh position={[district.x, PAD_HEIGHT + 0.01, labelZ]} rotation={[-Math.PI / 2, 0, 0]}>
         <planeGeometry args={[labelWidth, labelHeight]} />
         <meshBasicMaterial map={labelTexture} transparent depthWrite={false} />
       </mesh>
@@ -113,43 +112,49 @@ function DistrictPad({ district }: DistrictPadProps) {
   )
 }
 
-interface BuildingsLayerProps {
+interface InstancedGroupProps {
   buildings: BuildingNode[]
   hoveredId: string | null
   selectedId: string | null
+  outgoingSet: Set<string>
+  incomingSet: Set<string>
+  dimmed: boolean
   onHover: (info: HoverInfo | null) => void
   onSelect: (building: BuildingNode) => void
 }
 
-function BuildingsLayer({
+function InstancedBuildingGroup({
   buildings,
   hoveredId,
   selectedId,
+  outgoingSet,
+  incomingSet,
+  dimmed,
   onHover,
   onSelect,
-}: BuildingsLayerProps) {
+}: InstancedGroupProps) {
   const bodyRef = useRef<THREE.InstancedMesh | null>(null)
   const roofRef = useRef<THREE.InstancedMesh | null>(null)
 
   const dummy = useMemo(() => new THREE.Object3D(), [])
   const tempColor = useMemo(() => new THREE.Color(), [])
   const whiteColor = useMemo(() => new THREE.Color('#f8fafc'), [])
+  const dimTint = useMemo(() => new THREE.Color('#1e293b'), [])
+  const outTint = useMemo(() => new THREE.Color(OUTGOING_COLOR), [])
+  const inTint = useMemo(() => new THREE.Color(INCOMING_COLOR), [])
 
-  // Populate instance transforms
   useEffect(() => {
     const body = bodyRef.current
     const roof = roofRef.current
-    if (!body || !roof) return
+    if (!body || !roof || buildings.length === 0) return
 
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i]
-      // Body shaft
       dummy.position.set(b.x, PAD_HEIGHT + b.height / 2, b.z)
       dummy.scale.set(b.width, b.height, b.depth)
       dummy.updateMatrix()
       body.setMatrixAt(i, dummy.matrix)
 
-      // Roof cap
       dummy.position.set(b.x, PAD_HEIGHT + b.height + ROOF_HEIGHT / 2, b.z)
       dummy.scale.set(b.width * 0.9, ROOF_HEIGHT, b.depth * 0.9)
       dummy.updateMatrix()
@@ -162,43 +167,64 @@ function BuildingsLayer({
     roof.computeBoundingSphere()
   }, [buildings, dummy])
 
-  // Populate instance colors (updates smoothly on hover/selection without rebuilding matrices)
   useEffect(() => {
     const body = bodyRef.current
     const roof = roofRef.current
-    if (!body || !roof) return
+    if (!body || !roof || buildings.length === 0) return
 
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i]
       const isSelected = b.id === selectedId
       const isHovered = b.id === hoveredId
+      const isOutgoing = outgoingSet.has(b.id)
+      const isIncoming = incomingSet.has(b.id)
 
       tempColor.set(b.color)
-      if (isSelected) {
-        tempColor.lerp(whiteColor, 0.38)
+      if (dimmed && !isHovered) {
+        tempColor.lerp(dimTint, 0.72)
+      } else if (isSelected) {
+        tempColor.lerp(whiteColor, 0.42)
+      } else if (isIncoming) {
+        tempColor.lerp(inTint, 0.42)
+      } else if (isOutgoing) {
+        tempColor.lerp(outTint, 0.36)
       } else if (isHovered) {
         tempColor.lerp(whiteColor, 0.28)
       }
       body.setColorAt(i, tempColor)
 
       tempColor.set(LANGUAGE_PALETTE[b.file.category].emissive)
-      if (isSelected || isHovered) {
-        tempColor.lerp(whiteColor, 0.55)
+      if (dimmed && !isHovered) {
+        tempColor.lerp(dimTint, 0.8)
+      } else if (isSelected) {
+        tempColor.lerp(whiteColor, 0.6)
+      } else if (isIncoming) {
+        tempColor.copy(inTint).lerp(whiteColor, 0.25)
+      } else if (isOutgoing) {
+        tempColor.copy(outTint).lerp(whiteColor, 0.25)
+      } else if (isHovered) {
+        tempColor.lerp(whiteColor, 0.5)
       }
       roof.setColorAt(i, tempColor)
     }
 
     if (body.instanceColor) body.instanceColor.needsUpdate = true
     if (roof.instanceColor) roof.instanceColor.needsUpdate = true
-  }, [buildings, hoveredId, selectedId, tempColor, whiteColor])
+  }, [
+    buildings,
+    hoveredId,
+    selectedId,
+    outgoingSet,
+    incomingSet,
+    dimmed,
+    tempColor,
+    whiteColor,
+    dimTint,
+    outTint,
+    inTint,
+  ])
 
-  // Cursor feedback
-  useEffect(() => {
-    document.body.style.cursor = hoveredId ? 'pointer' : 'auto'
-    return () => {
-      document.body.style.cursor = 'auto'
-    }
-  }, [hoveredId])
+  if (buildings.length === 0) return null
 
   const handlePointerMove = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation()
@@ -213,19 +239,114 @@ function BuildingsLayer({
     })
   }
 
-  const handlePointerOut = () => {
-    onHover(null)
-  }
-
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation()
-    if (e.delta > 6) return // ignore drag-orbit release
+    if (e.delta > 6) return
     const instanceId = e.instanceId
     if (instanceId === undefined) return
     const building = buildings[instanceId]
     if (!building) return
     onSelect(building)
   }
+
+  return (
+    <group>
+      <instancedMesh
+        key={`${dimmed ? 'dim' : 'act'}-body-${buildings.length}`}
+        ref={bodyRef}
+        args={[SHARED_BOX_GEOMETRY, undefined, buildings.length]}
+        castShadow={!dimmed}
+        receiveShadow={!dimmed}
+        onPointerMove={handlePointerMove}
+        onPointerOut={() => onHover(null)}
+        onClick={handleClick}
+      >
+        <meshStandardMaterial
+          color="#ffffff"
+          roughness={dimmed ? 0.8 : 0.32}
+          metalness={dimmed ? 0.1 : 0.28}
+          transparent={dimmed}
+          opacity={dimmed ? 0.24 : 1}
+          depthWrite={!dimmed}
+        />
+      </instancedMesh>
+
+      <instancedMesh
+        key={`${dimmed ? 'dim' : 'act'}-roof-${buildings.length}`}
+        ref={roofRef}
+        args={[SHARED_BOX_GEOMETRY, undefined, buildings.length]}
+        raycast={() => null}
+      >
+        <meshStandardMaterial
+          color="#ffffff"
+          roughness={dimmed ? 0.7 : 0.2}
+          metalness={dimmed ? 0.15 : 0.45}
+          emissive={dimmed ? '#090d16' : '#1e293b'}
+          emissiveIntensity={dimmed ? 0.05 : 0.55}
+          transparent={dimmed}
+          opacity={dimmed ? 0.2 : 1}
+          depthWrite={!dimmed}
+        />
+      </instancedMesh>
+    </group>
+  )
+}
+
+interface BuildingsLayerProps {
+  buildings: BuildingNode[]
+  graph: DependencyGraph
+  hoveredId: string | null
+  selectedId: string | null
+  onHover: (info: HoverInfo | null) => void
+  onSelect: (building: BuildingNode) => void
+}
+
+function BuildingsLayer({
+  buildings,
+  graph,
+  hoveredId,
+  selectedId,
+  onHover,
+  onSelect,
+}: BuildingsLayerProps) {
+  const { outgoingSet, incomingSet, activeBuildings, dimmedBuildings } = useMemo(() => {
+    if (!selectedId) {
+      return {
+        outgoingSet: new Set<string>(),
+        incomingSet: new Set<string>(),
+        activeBuildings: buildings,
+        dimmedBuildings: [] as BuildingNode[],
+      }
+    }
+
+    const out = new Set<string>(graph.imports[selectedId] ?? [])
+    const inc = new Set<string>(graph.importedBy[selectedId] ?? [])
+
+    const active: BuildingNode[] = []
+    const dim: BuildingNode[] = []
+
+    for (const b of buildings) {
+      if (b.id === selectedId || out.has(b.id) || inc.has(b.id)) {
+        active.push(b)
+      } else {
+        dim.push(b)
+      }
+    }
+
+    return {
+      outgoingSet: out,
+      incomingSet: inc,
+      activeBuildings: active,
+      dimmedBuildings: dim,
+    }
+  }, [buildings, graph.imports, graph.importedBy, selectedId])
+
+  useEffect(() => {
+    document.body.style.cursor = hoveredId ? 'pointer' : 'auto'
+    return () => {
+      document.body.style.cursor = 'auto'
+    }
+  }, [hoveredId])
 
   const hoveredBuilding = useMemo(
     () => (hoveredId ? buildings.find((b) => b.id === hoveredId) ?? null : null),
@@ -237,49 +358,80 @@ function BuildingsLayer({
     [buildings, selectedId],
   )
 
-  // Key forces clean InstancedMesh allocation when count changes across repos
-  const meshKey = buildings.length
+  const connectedHighlights = useMemo(() => {
+    if (!selectedId) return []
+    const items: Array<{ building: BuildingNode; color: string }> = []
+    for (const b of activeBuildings) {
+      if (b.id === selectedId) continue
+      // Prioritize amber ring if a building is both importing and imported (blast radius)
+      if (incomingSet.has(b.id)) {
+        items.push({ building: b, color: INCOMING_COLOR })
+      } else if (outgoingSet.has(b.id)) {
+        items.push({ building: b, color: OUTGOING_COLOR })
+      }
+    }
+    return items
+  }, [selectedId, activeBuildings, incomingSet, outgoingSet])
 
   return (
     <group>
-      {/* Main building bodies (1 draw call) */}
-      <instancedMesh
-        key={`body-${meshKey}`}
-        ref={bodyRef}
-        args={[SHARED_BOX_GEOMETRY, undefined, Math.max(1, buildings.length)]}
-        castShadow
-        receiveShadow
-        onPointerMove={handlePointerMove}
-        onPointerOut={handlePointerOut}
-        onClick={handleClick}
-      >
-        <meshStandardMaterial color="#ffffff" roughness={0.34} metalness={0.28} />
-      </instancedMesh>
+      {/* Dimmed unrelated buildings when a file is selected */}
+      <InstancedBuildingGroup
+        buildings={dimmedBuildings}
+        hoveredId={hoveredId}
+        selectedId={selectedId}
+        outgoingSet={outgoingSet}
+        incomingSet={incomingSet}
+        dimmed
+        onHover={onHover}
+        onSelect={onSelect}
+      />
 
-      {/* Subtle architectural roof caps (1 draw call) */}
-      <instancedMesh
-        key={`roof-${meshKey}`}
-        ref={roofRef}
-        args={[SHARED_BOX_GEOMETRY, undefined, Math.max(1, buildings.length)]}
-      >
-        <meshStandardMaterial
-          color="#ffffff"
-          roughness={0.22}
-          metalness={0.45}
-          emissive="#1e293b"
-          emissiveIntensity={0.45}
-        />
-      </instancedMesh>
+      {/* Active bright buildings (all buildings when nothing selected, or selected + connected) */}
+      <InstancedBuildingGroup
+        buildings={activeBuildings}
+        hoveredId={hoveredId}
+        selectedId={selectedId}
+        outgoingSet={outgoingSet}
+        incomingSet={incomingSet}
+        dimmed={false}
+        onHover={onHover}
+        onSelect={onSelect}
+      />
 
-      {/* Emissive hover highlight shell */}
-      {hoveredBuilding && (
-        <HoverHighlight building={hoveredBuilding} />
-      )}
+      {/* Connected building ground rings */}
+      {connectedHighlights.map(({ building, color }) => {
+        const ringRadius = Math.max(building.width, building.depth) * 0.82
+        return (
+          <group key={`conn-${building.id}`}>
+            <mesh
+              position={[building.x, PAD_HEIGHT + 0.02, building.z]}
+              rotation={[-Math.PI / 2, 0, 0]}
+              raycast={() => null}
+            >
+              <ringGeometry args={[ringRadius * 0.82, ringRadius, 32]} />
+              <meshBasicMaterial
+                color={color}
+                transparent
+                opacity={0.78}
+                side={THREE.DoubleSide}
+                toneMapped={false}
+              />
+            </mesh>
+            <lineSegments
+              position={[building.x, PAD_HEIGHT + building.height / 2, building.z]}
+              scale={[building.width * 1.05, building.height + 0.06, building.depth * 1.05]}
+              geometry={SHARED_EDGES_GEOMETRY}
+              raycast={() => null}
+            >
+              <lineBasicMaterial color={color} transparent opacity={0.7} />
+            </lineSegments>
+          </group>
+        )
+      })}
 
-      {/* Persistent selected building beacon & ring */}
-      {selectedBuilding && (
-        <SelectedHighlight building={selectedBuilding} />
-      )}
+      {hoveredBuilding && <HoverHighlight building={hoveredBuilding} />}
+      {selectedBuilding && <SelectedHighlight building={selectedBuilding} />}
     </group>
   )
 }
@@ -301,7 +453,7 @@ function HoverHighlight({ building }: { building: BuildingNode }) {
           emissive={emissive}
           emissiveIntensity={1.15}
           transparent
-          opacity={0.24}
+          opacity={0.26}
           depthWrite={false}
         />
       </mesh>
@@ -326,57 +478,69 @@ function SelectedHighlight({ building }: { building: BuildingNode }) {
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime()
     if (ringRef.current) {
-      const pulse = 1 + Math.sin(t * 3.2) * 0.09
+      const pulse = 1 + Math.sin(t * 3.4) * 0.1
       ringRef.current.scale.set(pulse, pulse, 1)
     }
     if (beaconRef.current) {
       const mat = beaconRef.current.material as THREE.MeshStandardMaterial
-      mat.emissiveIntensity = 1.2 + Math.sin(t * 3.2) * 0.45
+      mat.emissiveIntensity = 1.25 + Math.sin(t * 3.4) * 0.45
     }
   })
 
-  const ringRadius = Math.max(building.width, building.depth) * 0.85
+  const ringRadius = Math.max(building.width, building.depth) * 0.92
 
   return (
     <group>
-      {/* Crisp white-cyan frame */}
       <lineSegments
         position={[building.x, centerY, building.z]}
         scale={[building.width * 1.09, building.height + 0.12, building.depth * 1.09]}
         geometry={SHARED_EDGES_GEOMETRY}
         raycast={() => null}
       >
-        <lineBasicMaterial color="#38bdf8" />
+        <lineBasicMaterial color="#e0f2fe" />
       </lineSegments>
 
-      {/* Glowing rooftop beacon */}
       <mesh
         ref={beaconRef}
         position={[building.x, PAD_HEIGHT + building.height + ROOF_HEIGHT + 0.08, building.z]}
-        scale={[building.width * 0.86, 0.1, building.depth * 0.86]}
+        scale={[building.width * 0.88, 0.11, building.depth * 0.88]}
         geometry={SHARED_BOX_GEOMETRY}
         raycast={() => null}
       >
         <meshStandardMaterial
-          color="#f0f9ff"
+          color="#f8fafc"
           emissive={emissive}
-          emissiveIntensity={1.4}
+          emissiveIntensity={1.5}
           toneMapped={false}
         />
       </mesh>
 
-      {/* Pulsing ground ring */}
       <mesh
         ref={ringRef}
         position={[building.x, PAD_HEIGHT + 0.025, building.z]}
         rotation={[-Math.PI / 2, 0, 0]}
         raycast={() => null}
       >
-        <ringGeometry args={[ringRadius * 0.86, ringRadius, 36]} />
-        <meshBasicMaterial color="#38bdf8" transparent opacity={0.85} side={THREE.DoubleSide} />
+        <ringGeometry args={[ringRadius * 0.85, ringRadius, 36]} />
+        <meshBasicMaterial
+          color="#e0f2fe"
+          transparent
+          opacity={0.92}
+          side={THREE.DoubleSide}
+          toneMapped={false}
+        />
       </mesh>
     </group>
   )
+}
+
+interface CameraAnim {
+  startPos: THREE.Vector3
+  startTarget: THREE.Vector3
+  endPos: THREE.Vector3
+  endTarget: THREE.Vector3
+  elapsed: number
+  duration: number
 }
 
 interface CameraRigProps {
@@ -389,45 +553,57 @@ interface CameraRigProps {
 function CameraRig({ layout, focusTarget, resetNonce, repoKey }: CameraRigProps) {
   const { camera } = useThree()
   const controlsRef = useRef<OrbitControlsImpl | null>(null)
-  const animGoal = useRef<{
-    pos: THREE.Vector3
-    target: THREE.Vector3
-  } | null>(null)
+  const animRef = useRef<CameraAnim | null>(null)
 
   const overviewGoal = useMemo(() => {
     const r = Math.max(16, layout.bounds.radius)
     return {
       pos: new THREE.Vector3(r * 1.08, r * 0.92, r * 1.18),
-      target: new THREE.Vector3(layout.bounds.centerX, Math.min(2.2, layout.bounds.maxHeight * 0.2), layout.bounds.centerZ),
+      target: new THREE.Vector3(
+        layout.bounds.centerX,
+        Math.min(2.2, layout.bounds.maxHeight * 0.2),
+        layout.bounds.centerZ,
+      ),
     }
   }, [layout.bounds])
 
-  // Frame city on repo change or reset button click
-  useEffect(() => {
-    animGoal.current = {
-      pos: overviewGoal.pos.clone(),
-      target: overviewGoal.target.clone(),
+  const startTransition = (endPos: THREE.Vector3, endTarget: THREE.Vector3, duration: number) => {
+    const controls = controlsRef.current
+    const currentTarget = controls ? controls.target.clone() : new THREE.Vector3()
+    animRef.current = {
+      startPos: camera.position.clone(),
+      startTarget: currentTarget,
+      endPos: endPos.clone(),
+      endTarget: endTarget.clone(),
+      elapsed: 0,
+      duration,
     }
+  }
+
+  useEffect(() => {
+    startTransition(overviewGoal.pos, overviewGoal.target, 0.72)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoKey, resetNonce, overviewGoal])
 
-  // Focus selected building smoothly
   useEffect(() => {
     if (!focusTarget) return
     const b = focusTarget.building
     const targetY = PAD_HEIGHT + b.height * 0.55
-    const dist = Math.max(7.5, Math.min(18, b.height * 1.25 + 6.5))
-    animGoal.current = {
-      target: new THREE.Vector3(b.x, targetY, b.z),
-      pos: new THREE.Vector3(b.x + dist * 0.72, targetY + dist * 0.58, b.z + dist * 0.85),
-    }
+    const dist = Math.max(9.5, Math.min(24, b.height * 1.35 + 8.5))
+    startTransition(
+      new THREE.Vector3(b.x + dist * 0.72, targetY + dist * 0.62, b.z + dist * 0.85),
+      new THREE.Vector3(b.x, targetY, b.z),
+      FLY_DURATION_SECONDS,
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusTarget])
 
-  // Cancel smooth camera lerp the moment the user grabs the controls
+  // Immediately yield control back to the user if they drag/zoom
   useEffect(() => {
     const controls = controlsRef.current
     if (!controls) return
     const cancel = () => {
-      animGoal.current = null
+      animRef.current = null
     }
     controls.addEventListener('start', cancel)
     return () => {
@@ -436,23 +612,21 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey }: CameraRigProps)
   }, [])
 
   useFrame((_, delta) => {
-    const goal = animGoal.current
+    const anim = animRef.current
     const controls = controlsRef.current
-    if (!goal || !controls) return
+    if (!anim || !controls) return
 
-    const step = 1 - Math.exp(-Math.min(delta, 0.05) * 5.2)
-    camera.position.lerp(goal.pos, step)
-    controls.target.lerp(goal.target, step)
+    anim.elapsed += Math.min(delta, 0.05)
+    const rawT = Math.min(1, anim.elapsed / anim.duration)
+    // Smooth cubic ease-out (~0.62s)
+    const eased = 1 - Math.pow(1 - rawT, 3)
+
+    camera.position.lerpVectors(anim.startPos, anim.endPos, eased)
+    controls.target.lerpVectors(anim.startTarget, anim.endTarget, eased)
     controls.update()
 
-    if (
-      camera.position.distanceTo(goal.pos) < 0.06 &&
-      controls.target.distanceTo(goal.target) < 0.06
-    ) {
-      camera.position.copy(goal.pos)
-      controls.target.copy(goal.target)
-      controls.update()
-      animGoal.current = null
+    if (rawT >= 1) {
+      animRef.current = null
     }
   })
 
@@ -472,9 +646,11 @@ function CameraRig({ layout, focusTarget, resetNonce, repoKey }: CameraRigProps)
 
 interface CitySceneProps {
   layout: CityLayout
+  graph: DependencyGraph
   repoKey: string
   hoveredId: string | null
   selectedId: string | null
+  arcViewMode: ArcViewMode
   focusTarget: { building: BuildingNode; nonce: number } | null
   resetNonce: number
   onHover: (info: HoverInfo | null) => void
@@ -483,9 +659,11 @@ interface CitySceneProps {
 
 export function CityScene({
   layout,
+  graph,
   repoKey,
   hoveredId,
   selectedId,
+  arcViewMode,
   focusTarget,
   resetNonce,
   onHover,
@@ -511,9 +689,8 @@ export function CityScene({
         onPointerMissed={() => onSelect(null)}
       >
         <color attach="background" args={['#090d16']} />
-        <fog attach="fog" args={['#090d16', bounds.radius * 1.9, bounds.radius * 4.6]} />
+        <fog attach="fog" args={['#090d16', bounds.radius * 1.9, bounds.radius * 4.8]} />
 
-        {/* Architectural dark-mode lighting */}
         <ambientLight intensity={0.34} color="#cbd5e1" />
         <hemisphereLight args={['#93c5fd', '#0f172a', 0.58]} />
 
@@ -532,7 +709,6 @@ export function CityScene({
           shadow-bias={-0.0005}
         />
 
-        {/* Cool rim light & subtle violet fill for building depth */}
         <directionalLight
           position={[-bounds.radius * 1.1, bounds.radius * 0.65, -bounds.radius * 0.9]}
           intensity={0.55}
@@ -544,7 +720,6 @@ export function CityScene({
           color="#a78bfa"
         />
 
-        {/* Ground plane receiving soft shadows */}
         <mesh
           rotation={[-Math.PI / 2, 0, 0]}
           position={[0, -0.02, 0]}
@@ -555,7 +730,6 @@ export function CityScene({
           <meshStandardMaterial color="#090d16" roughness={0.95} metalness={0.08} />
         </mesh>
 
-        {/* Crisp infinite-fade street grid */}
         <Grid
           position={[0, 0.005, 0]}
           args={[bounds.radius * 6, bounds.radius * 6]}
@@ -570,18 +744,24 @@ export function CityScene({
           infiniteGrid
         />
 
-        {/* District foundation pads & labels */}
         {layout.districts.map((district) => (
           <DistrictPad key={`${repoKey}-${district.name}`} district={district} />
         ))}
 
-        {/* Instanced city buildings */}
         <BuildingsLayer
           buildings={layout.buildings}
+          graph={graph}
           hoveredId={hoveredId}
           selectedId={selectedId}
           onHover={onHover}
           onSelect={(building) => onSelect(building)}
+        />
+
+        <DependencyArcs
+          buildings={layout.buildings}
+          graph={graph}
+          selectedId={selectedId}
+          arcViewMode={arcViewMode}
         />
 
         <CameraRig
