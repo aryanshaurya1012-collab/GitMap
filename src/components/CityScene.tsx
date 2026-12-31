@@ -16,6 +16,8 @@ import type {
 } from '../types/repo'
 import { LANGUAGE_PALETTE } from '../lib/format'
 import type { StudioTheme } from '../lib/themes'
+import { createBuildingTextureSet } from '../lib/buildingTextures'
+import type { BuildingTextureSet } from '../lib/buildingTextures'
 import {
   buildDistrictColorMap,
   computeFileRiskScore,
@@ -30,14 +32,26 @@ import type { BlastRadiusResult, ShortestPathResult } from '../lib/graphAnalysis
 import { DependencyArcs, INCOMING_COLOR, OUTGOING_COLOR } from './DependencyArcs'
 
 const PAD_HEIGHT = 0.24
-const ROOF_HEIGHT = 0.09
-const CROWN_HEIGHT = 0.16
+const PODIUM_THRESHOLD = 2.0
+const PODIUM_HEIGHT = 0.28
+const SETBACK_THRESHOLD = 3.8
+const SETBACK_WIDTH_RATIO = 0.72
+const SETBACK_HEIGHT_RATIO = 0.18
+const ROOF_HEIGHT = 0.085
 const FLY_DURATION_SECONDS = 0.62
 
 const SHARED_BOX_GEOMETRY = new THREE.BoxGeometry(1, 1, 1)
 const SHARED_EDGES_GEOMETRY = new THREE.EdgesGeometry(SHARED_BOX_GEOMETRY)
 const SHARED_SPIRE_GEOMETRY = new THREE.CylinderGeometry(0.025, 0.055, 1, 8)
 const SHARED_BEACON_GEOMETRY = new THREE.SphereGeometry(0.14, 12, 12)
+
+function getSetbackHeight(height: number): number {
+  return height >= SETBACK_THRESHOLD ? height * SETBACK_HEIGHT_RATIO : 0
+}
+
+function getBuildingTopY(height: number): number {
+  return PAD_HEIGHT + height + getSetbackHeight(height) + ROOF_HEIGHT
+}
 
 const SKY_VERTEX_SHADER = `
   varying vec3 vWorldPosition;
@@ -127,6 +141,125 @@ function SkyDome({ theme, radius }: { theme: StudioTheme; radius: number }) {
         depthWrite={false}
       />
     </mesh>
+  )
+}
+
+/**
+ * Surrounding low-rise "Ghost Metropolis" rendered in a single InstancedMesh (1 draw call).
+ * Forms a wide architectural street-block perimeter strictly outside the active repo downtown.
+ */
+function BackgroundMetropolis({
+  cityWidth,
+  cityDepth,
+  theme,
+}: {
+  cityWidth: number
+  cityDepth: number
+  theme: StudioTheme
+}) {
+  const meshRef = useRef<THREE.InstancedMesh | null>(null)
+
+  const blocks = useMemo(() => {
+    const result: Array<{ x: number; z: number; w: number; d: number; h: number; shade: number }> = []
+    const safeHalfW = Math.max(12, cityWidth / 2) + 5.8
+    const safeHalfD = Math.max(12, cityDepth / 2) + 5.8
+
+    const pitch = 5.6
+    const maxRadiusW = safeHalfW + 34
+    const maxRadiusD = safeHalfD + 34
+
+    // Deterministic hash for natural height & footprint variation
+    const hash = (ix: number, iz: number, salt: number) => {
+      const s = Math.sin(ix * 127.1 + iz * 311.7 + salt * 74.7) * 43758.5453123
+      return s - Math.floor(s)
+    }
+
+    const candidates: Array<{
+      x: number
+      z: number
+      w: number
+      d: number
+      h: number
+      dist: number
+      shade: number
+    }> = []
+
+    const stepsX = Math.floor(maxRadiusW / pitch)
+    const stepsZ = Math.floor(maxRadiusD / pitch)
+
+    for (let ix = -stepsX; ix <= stepsX; ix++) {
+      for (let iz = -stepsZ; iz <= stepsZ; iz++) {
+        const cx = ix * pitch + (hash(ix, iz, 1) - 0.5) * 0.9
+        const cz = iz * pitch + (hash(ix, iz, 2) - 0.5) * 0.9
+
+        // Strictly exclude the active repo downtown footprint
+        if (Math.abs(cx) < safeHalfW && Math.abs(cz) < safeHalfD) continue
+
+        // Leave occasional plazas/avenues for realistic city rhythm
+        if (hash(ix, iz, 3) < 0.14) continue
+
+        const w = 1.9 + hash(ix, iz, 4) * 2.1
+        const d = 1.9 + hash(ix, iz, 5) * 2.1
+        const h = 0.35 + Math.pow(hash(ix, iz, 6), 1.65) * 1.45
+        const dist = Math.hypot(cx, cz)
+        const shade = 0.8 + hash(ix, iz, 7) * 0.38
+
+        candidates.push({ x: cx, z: cz, w, d, h, dist, shade })
+      }
+    }
+
+    // Prioritize inner/mid-ring blocks (~180 total) for a cohesive framing halo
+    candidates.sort((a, b) => a.dist - b.dist)
+    for (const c of candidates.slice(0, 180)) {
+      result.push({ x: c.x, z: c.z, w: c.w, d: c.d, h: c.h, shade: c.shade })
+    }
+    return result
+  }, [cityWidth, cityDepth])
+
+  const dummy = useMemo(() => new THREE.Object3D(), [])
+  const tempColor = useMemo(() => new THREE.Color(), [])
+
+  const baseHex =
+    theme.id === 'light'
+      ? '#d5dde7'
+      : theme.id === 'blueprint'
+        ? '#123a6b'
+        : theme.id === 'obsidian'
+          ? '#11161f'
+          : '#161e2b'
+
+  useEffect(() => {
+    const mesh = meshRef.current
+    if (!mesh || blocks.length === 0) return
+
+    for (let i = 0; i < blocks.length; i++) {
+      const blk = blocks[i]
+      dummy.position.set(blk.x, blk.h / 2 - 0.01, blk.z)
+      dummy.scale.set(blk.w, blk.h, blk.d)
+      dummy.updateMatrix()
+      mesh.setMatrixAt(i, dummy.matrix)
+
+      tempColor.set(baseHex).multiplyScalar(blk.shade)
+      mesh.setColorAt(i, tempColor)
+    }
+
+    mesh.instanceMatrix.needsUpdate = true
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+    mesh.computeBoundingSphere()
+  }, [blocks, baseHex, dummy, tempColor])
+
+  if (blocks.length === 0) return null
+
+  return (
+    <instancedMesh
+      key={`ghost-metro-${blocks.length}`}
+      ref={meshRef}
+      args={[SHARED_BOX_GEOMETRY, undefined, blocks.length]}
+      receiveShadow
+      raycast={() => null}
+    >
+      <meshStandardMaterial color="#ffffff" metalness={0.25} roughness={0.85} />
+    </instancedMesh>
   )
 }
 
@@ -222,8 +355,7 @@ function PathStepBadge({ building, step }: { building: BuildingNode; step: numbe
     }
   }, [texture])
 
-  const crownOffset = building.height >= 4.2 ? CROWN_HEIGHT : 0
-  const y = PAD_HEIGHT + building.height + ROOF_HEIGHT + crownOffset + 1.15
+  const y = getBuildingTopY(building.height) + 1.25
 
   return (
     <sprite position={[building.x, y, building.z]} scale={[1.35, 1.35, 1]} raycast={() => null}>
@@ -232,10 +364,6 @@ function PathStepBadge({ building, step }: { building: BuildingNode; step: numbe
   )
 }
 
-/**
- * Dual expanding 3D shockwave rings radiating outward from the origin building
- * during Multi-Hop "Simulate Impact" mode.
- */
 function ShockwaveRipple({
   origin,
   maxRadius,
@@ -250,7 +378,7 @@ function ShockwaveRipple({
     const t = clock.getElapsedTime()
     const updateRing = (mesh: THREE.Mesh | null, offset: number) => {
       if (!mesh) return
-      const phase = ((t * 0.42 + offset) % 1)
+      const phase = (t * 0.42 + offset) % 1
       const scale = 1 + phase * Math.max(12, maxRadius * 0.9)
       mesh.scale.set(scale, scale, 1)
       const mat = mesh.material as THREE.MeshBasicMaterial
@@ -360,6 +488,7 @@ function DistrictPad({
 interface InstancedGroupProps {
   buildings: BuildingNode[]
   displayColorMap: Map<string, string>
+  textures: BuildingTextureSet
   hoveredId: string | null
   selectedId: string | null
   outgoingSet: Set<string>
@@ -374,6 +503,7 @@ interface InstancedGroupProps {
 function InstancedBuildingGroup({
   buildings,
   displayColorMap,
+  textures,
   hoveredId,
   selectedId,
   outgoingSet,
@@ -385,8 +515,9 @@ function InstancedBuildingGroup({
   onSelect,
 }: InstancedGroupProps) {
   const bodyRef = useRef<THREE.InstancedMesh | null>(null)
+  const podiumRef = useRef<THREE.InstancedMesh | null>(null)
+  const setbackRef = useRef<THREE.InstancedMesh | null>(null)
   const roofRef = useRef<THREE.InstancedMesh | null>(null)
-  const crownRef = useRef<THREE.InstancedMesh | null>(null)
 
   const dummy = useMemo(() => new THREE.Object3D(), [])
   const tempColor = useMemo(() => new THREE.Color(), [])
@@ -394,12 +525,22 @@ function InstancedBuildingGroup({
   const dimTint = useMemo(() => new THREE.Color(theme.scene.dimTint), [theme.scene.dimTint])
   const outTint = useMemo(() => new THREE.Color(OUTGOING_COLOR), [])
   const inTint = useMemo(() => new THREE.Color(INCOMING_COLOR), [])
+  const podiumTint = useMemo(
+    () => new THREE.Color(theme.isLight ? '#475569' : '#0f172a'),
+    [theme.isLight],
+  )
 
-  const tallBuildings = useMemo(
-    () => (dimmed ? [] : buildings.filter((b) => b.height >= 4.2)),
+  const podiumBuildings = useMemo(
+    () => (dimmed ? [] : buildings.filter((b) => b.height > PODIUM_THRESHOLD)),
     [buildings, dimmed],
   )
 
+  const setbackBuildings = useMemo(
+    () => (dimmed ? [] : buildings.filter((b) => b.height >= SETBACK_THRESHOLD)),
+    [buildings, dimmed],
+  )
+
+  // Main tower shaft + luminous rooftop trim cap matrices
   useEffect(() => {
     const body = bodyRef.current
     const roof = roofRef.current
@@ -407,13 +548,17 @@ function InstancedBuildingGroup({
 
     for (let i = 0; i < buildings.length; i++) {
       const b = buildings[i]
+      // Main shaft
       dummy.position.set(b.x, PAD_HEIGHT + b.height / 2, b.z)
       dummy.scale.set(b.width, b.height, b.depth)
       dummy.updateMatrix()
       body.setMatrixAt(i, dummy.matrix)
 
-      dummy.position.set(b.x, PAD_HEIGHT + b.height + ROOF_HEIGHT / 2, b.z)
-      dummy.scale.set(b.width * 0.92, ROOF_HEIGHT, b.depth * 0.92)
+      // Luminous rooftop trim cap rests on setback tier (if tall) or main shaft
+      const setbackH = getSetbackHeight(b.height)
+      const capScale = b.height >= SETBACK_THRESHOLD ? SETBACK_WIDTH_RATIO * 1.02 : 0.96
+      dummy.position.set(b.x, PAD_HEIGHT + b.height + setbackH + ROOF_HEIGHT / 2, b.z)
+      dummy.scale.set(b.width * capScale, ROOF_HEIGHT, b.depth * capScale)
       dummy.updateMatrix()
       roof.setMatrixAt(i, dummy.matrix)
     }
@@ -424,29 +569,48 @@ function InstancedBuildingGroup({
     roof.computeBoundingSphere()
   }, [buildings, dummy])
 
+  // Lit architectural podium bases under towers > 2.0
   useEffect(() => {
-    const crown = crownRef.current
-    if (!crown || tallBuildings.length === 0) return
+    const podium = podiumRef.current
+    if (!podium || podiumBuildings.length === 0) return
 
-    for (let i = 0; i < tallBuildings.length; i++) {
-      const b = tallBuildings[i]
-      dummy.position.set(b.x, PAD_HEIGHT + b.height + ROOF_HEIGHT + CROWN_HEIGHT / 2, b.z)
-      dummy.scale.set(b.width * 0.62, CROWN_HEIGHT, b.depth * 0.62)
+    for (let i = 0; i < podiumBuildings.length; i++) {
+      const b = podiumBuildings[i]
+      dummy.position.set(b.x, PAD_HEIGHT + PODIUM_HEIGHT / 2, b.z)
+      dummy.scale.set(b.width * 1.12, PODIUM_HEIGHT, b.depth * 1.12)
       dummy.updateMatrix()
-      crown.setMatrixAt(i, dummy.matrix)
+      podium.setMatrixAt(i, dummy.matrix)
     }
-    crown.instanceMatrix.needsUpdate = true
-    crown.computeBoundingSphere()
-  }, [tallBuildings, dummy])
+    podium.instanceMatrix.needsUpdate = true
+    podium.computeBoundingSphere()
+  }, [podiumBuildings, dummy])
 
+  // Stepped upper setback tier on tall towers >= 3.8
+  useEffect(() => {
+    const setback = setbackRef.current
+    if (!setback || setbackBuildings.length === 0) return
+
+    for (let i = 0; i < setbackBuildings.length; i++) {
+      const b = setbackBuildings[i]
+      const tierH = b.height * SETBACK_HEIGHT_RATIO
+      dummy.position.set(b.x, PAD_HEIGHT + b.height + tierH / 2, b.z)
+      dummy.scale.set(b.width * SETBACK_WIDTH_RATIO, tierH, b.depth * SETBACK_WIDTH_RATIO)
+      dummy.updateMatrix()
+      setback.setMatrixAt(i, dummy.matrix)
+    }
+    setback.instanceMatrix.needsUpdate = true
+    setback.computeBoundingSphere()
+  }, [setbackBuildings, dummy])
+
+  // Per-instance coloring across shaft, podium, setback, and luminous rooftop trim
   useEffect(() => {
     const body = bodyRef.current
     const roof = roofRef.current
-    const crown = crownRef.current
+    const podium = podiumRef.current
+    const setback = setbackRef.current
     if (!body || !roof || buildings.length === 0) return
 
-    for (let i = 0; i < buildings.length; i++) {
-      const b = buildings[i]
+    const resolveTint = (b: BuildingNode, isCap: boolean): THREE.Color => {
       const isSelected = b.id === selectedId
       const isHovered = b.id === hoveredId
       const isOutgoing = outgoingSet.has(b.id)
@@ -454,55 +618,60 @@ function InstancedBuildingGroup({
 
       const baseHex = displayColorMap.get(b.id) ?? b.color
       tempColor.set(baseHex)
+
       if (dimmed && !isHovered) {
-        tempColor.lerp(dimTint, 0.74)
+        tempColor.lerp(dimTint, isCap ? 0.8 : 0.74)
       } else if (!overrideHighlightActive) {
         if (isSelected) {
-          tempColor.lerp(whiteColor, 0.36)
+          tempColor.lerp(whiteColor, isCap ? 0.56 : 0.32)
         } else if (isIncoming) {
-          tempColor.lerp(inTint, 0.34)
+          tempColor.lerp(inTint, isCap ? 0.48 : 0.32)
         } else if (isOutgoing) {
-          tempColor.lerp(outTint, 0.3)
+          tempColor.lerp(outTint, isCap ? 0.48 : 0.28)
         } else if (isHovered) {
-          tempColor.lerp(whiteColor, 0.25)
+          tempColor.lerp(whiteColor, isCap ? 0.5 : 0.24)
+        } else if (isCap) {
+          tempColor.lerp(whiteColor, theme.isLight ? 0.16 : 0.42)
         }
+      } else if (isCap) {
+        tempColor.lerp(whiteColor, theme.isLight ? 0.18 : 0.38)
       } else if (isHovered) {
         tempColor.lerp(whiteColor, 0.22)
       }
-      body.setColorAt(i, tempColor)
-
-      tempColor.set(baseHex).lerp(whiteColor, theme.isLight ? 0.14 : 0.26)
-      if (dimmed && !isHovered) {
-        tempColor.lerp(dimTint, 0.8)
-      } else if (!overrideHighlightActive) {
-        if (isSelected) {
-          tempColor.lerp(whiteColor, 0.5)
-        } else if (isIncoming) {
-          tempColor.copy(inTint).lerp(whiteColor, 0.22)
-        } else if (isOutgoing) {
-          tempColor.copy(outTint).lerp(whiteColor, 0.22)
-        } else if (isHovered) {
-          tempColor.lerp(whiteColor, 0.45)
-        }
-      }
-      roof.setColorAt(i, tempColor)
+      return tempColor
     }
 
-    if (crown && tallBuildings.length > 0) {
-      for (let i = 0; i < tallBuildings.length; i++) {
-        const b = tallBuildings[i]
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i]
+      body.setColorAt(i, resolveTint(b, false))
+      roof.setColorAt(i, resolveTint(b, true))
+    }
+
+    if (podium && podiumBuildings.length > 0) {
+      for (let i = 0; i < podiumBuildings.length; i++) {
+        const b = podiumBuildings[i]
         const baseHex = displayColorMap.get(b.id) ?? b.color
-        tempColor.set(baseHex).lerp(whiteColor, theme.isLight ? 0.26 : 0.4)
-        crown.setColorAt(i, tempColor)
+        tempColor.set(baseHex).lerp(podiumTint, theme.isLight ? 0.45 : 0.52)
+        podium.setColorAt(i, tempColor)
       }
-      if (crown.instanceColor) crown.instanceColor.needsUpdate = true
+      if (podium.instanceColor) podium.instanceColor.needsUpdate = true
+    }
+
+    if (setback && setbackBuildings.length > 0) {
+      for (let i = 0; i < setbackBuildings.length; i++) {
+        const b = setbackBuildings[i]
+        tempColor.copy(resolveTint(b, false)).lerp(whiteColor, theme.isLight ? 0.08 : 0.14)
+        setback.setColorAt(i, tempColor)
+      }
+      if (setback.instanceColor) setback.instanceColor.needsUpdate = true
     }
 
     if (body.instanceColor) body.instanceColor.needsUpdate = true
     if (roof.instanceColor) roof.instanceColor.needsUpdate = true
   }, [
     buildings,
-    tallBuildings,
+    podiumBuildings,
+    setbackBuildings,
     displayColorMap,
     hoveredId,
     selectedId,
@@ -516,6 +685,7 @@ function InstancedBuildingGroup({
     dimTint,
     outTint,
     inTint,
+    podiumTint,
   ])
 
   if (buildings.length === 0) return null
@@ -543,8 +713,20 @@ function InstancedBuildingGroup({
     onSelect(building)
   }
 
+  const towerRoughness = theme.isLight ? 0.35 : 0.28
+  const towerMetalness = theme.isLight ? 0.18 : 0.45
+  const windowGlowIntensity = theme.isLight
+    ? 0.08
+    : theme.id === 'blueprint'
+      ? 0.56
+      : theme.id === 'obsidian'
+        ? 0.5
+        : 0.48
+  const windowGlowColor = theme.id === 'blueprint' ? '#bae6fd' : '#e2e8f0'
+
   return (
     <group>
+      {/* Main architectural glass tower body */}
       <instancedMesh
         key={`${dimmed ? 'dim' : 'act'}-body-${buildings.length}`}
         ref={bodyRef}
@@ -557,14 +739,61 @@ function InstancedBuildingGroup({
       >
         <meshStandardMaterial
           color="#ffffff"
-          roughness={dimmed ? 0.86 : theme.isLight ? 0.46 : 0.34}
-          metalness={dimmed ? 0.08 : theme.isLight ? 0.12 : 0.28}
+          map={dimmed ? null : textures.facadeMap}
+          emissive={dimmed ? '#000000' : windowGlowColor}
+          emissiveMap={dimmed ? null : textures.windowEmissiveMap}
+          emissiveIntensity={dimmed ? 0 : windowGlowIntensity}
+          roughness={dimmed ? 0.86 : towerRoughness}
+          metalness={dimmed ? 0.08 : towerMetalness}
           transparent={dimmed}
           opacity={dimmed ? theme.scene.dimOpacity : 1}
           depthWrite={!dimmed}
         />
       </instancedMesh>
 
+      {/* Lit architectural podium bases under taller towers */}
+      {!dimmed && podiumBuildings.length > 0 && (
+        <instancedMesh
+          key={`podium-${podiumBuildings.length}`}
+          ref={podiumRef}
+          args={[SHARED_BOX_GEOMETRY, undefined, podiumBuildings.length]}
+          castShadow
+          receiveShadow
+          raycast={() => null}
+        >
+          <meshStandardMaterial
+            color="#ffffff"
+            emissive={theme.isLight ? '#000000' : '#334155'}
+            emissiveIntensity={theme.isLight ? 0 : 0.35}
+            roughness={theme.isLight ? 0.48 : 0.36}
+            metalness={theme.isLight ? 0.14 : 0.48}
+          />
+        </instancedMesh>
+      )}
+
+      {/* Stepped upper setback tiers on tall skyscrapers */}
+      {!dimmed && setbackBuildings.length > 0 && (
+        <instancedMesh
+          key={`setback-${setbackBuildings.length}`}
+          ref={setbackRef}
+          args={[SHARED_BOX_GEOMETRY, undefined, setbackBuildings.length]}
+          castShadow
+          receiveShadow
+          raycast={() => null}
+        >
+          <meshStandardMaterial
+            color="#ffffff"
+            map={textures.facadeMap}
+            emissive={windowGlowColor}
+            emissiveMap={textures.windowEmissiveMap}
+            emissiveIntensity={windowGlowIntensity * 1.15}
+            roughness={towerRoughness}
+            metalness={towerMetalness}
+          />
+        </instancedMesh>
+      )}
+
+      {/* Luminous rooftop trim cap */}
       <instancedMesh
         key={`${dimmed ? 'dim' : 'act'}-roof-${buildings.length}`}
         ref={roofRef}
@@ -572,33 +801,26 @@ function InstancedBuildingGroup({
         castShadow={!dimmed}
         raycast={() => null}
       >
-        <meshStandardMaterial
-          color="#ffffff"
-          roughness={dimmed ? 0.75 : theme.isLight ? 0.35 : 0.22}
-          metalness={dimmed ? 0.1 : theme.isLight ? 0.18 : 0.45}
-          emissive={dimmed || theme.isLight ? '#000000' : overrideHighlightActive ? '#18181b' : '#1e293b'}
-          emissiveIntensity={dimmed || theme.isLight ? 0 : overrideHighlightActive ? 0.55 : 0.42}
-          transparent={dimmed}
-          opacity={dimmed ? theme.scene.dimOpacity * 0.9 : 1}
-          depthWrite={!dimmed}
-        />
-      </instancedMesh>
-
-      {!dimmed && tallBuildings.length > 0 && (
-        <instancedMesh
-          key={`crown-${tallBuildings.length}`}
-          ref={crownRef}
-          args={[SHARED_BOX_GEOMETRY, undefined, tallBuildings.length]}
-          castShadow
-          raycast={() => null}
-        >
+        {dimmed ? (
           <meshStandardMaterial
             color="#ffffff"
-            roughness={theme.isLight ? 0.3 : 0.18}
-            metalness={theme.isLight ? 0.22 : 0.52}
+            roughness={0.78}
+            metalness={0.1}
+            transparent
+            opacity={theme.scene.dimOpacity * 0.85}
+            depthWrite={false}
           />
-        </instancedMesh>
-      )}
+        ) : (
+          <meshStandardMaterial
+            color="#ffffff"
+            roughness={0.2}
+            metalness={theme.isLight ? 0.25 : 0.48}
+            emissive={theme.isLight ? '#000000' : '#38bdf8'}
+            emissiveIntensity={theme.isLight ? 0 : overrideHighlightActive ? 0.38 : 0.22}
+            toneMapped={theme.isLight}
+          />
+        )}
+      </instancedMesh>
     </group>
   )
 }
@@ -608,14 +830,16 @@ function LandmarkBeacons({
   graph,
   selectedId,
   theme,
+  glowTexture,
 }: {
   buildings: BuildingNode[]
   graph: DependencyGraph
   selectedId: string | null
   theme: StudioTheme
+  glowTexture: THREE.CanvasTexture
 }) {
   const beacons = useMemo(() => {
-    const items: Array<{ building: BuildingNode; color: string; spireHeight: number }> = []
+    const items: Array<{ building: BuildingNode; color: string; spireHeight: number; haloSize: number }> = []
     for (const b of buildings) {
       if (selectedId && b.id !== selectedId) continue
       const incoming = graph.importedBy[b.id]?.length ?? 0
@@ -623,13 +847,15 @@ function LandmarkBeacons({
         items.push({
           building: b,
           color: INCOMING_COLOR,
-          spireHeight: Math.min(2.4, 0.9 + incoming * 0.18),
+          spireHeight: Math.min(2.5, 1.0 + incoming * 0.18),
+          haloSize: Math.min(3.4, 2.0 + incoming * 0.18),
         })
       } else if (b.isEntrypoint) {
         items.push({
           building: b,
           color: OUTGOING_COLOR,
-          spireHeight: 0.95,
+          spireHeight: 1.1,
+          haloSize: 2.1,
         })
       }
     }
@@ -640,9 +866,8 @@ function LandmarkBeacons({
 
   return (
     <group>
-      {beacons.map(({ building, color, spireHeight }) => {
-        const crownOffset = building.height >= 4.2 ? CROWN_HEIGHT : 0
-        const baseY = PAD_HEIGHT + building.height + ROOF_HEIGHT + crownOffset
+      {beacons.map(({ building, color, spireHeight, haloSize }) => {
+        const baseY = getBuildingTopY(building.height)
         return (
           <group key={`beacon-${building.id}`} position={[building.x, baseY, building.z]}>
             <mesh
@@ -652,9 +877,9 @@ function LandmarkBeacons({
               raycast={() => null}
             >
               <meshStandardMaterial
-                color={theme.isLight ? '#475569' : '#cbd5e1'}
-                metalness={0.6}
-                roughness={0.3}
+                color={theme.isLight ? '#475569' : '#e2e8f0'}
+                metalness={0.7}
+                roughness={0.25}
               />
             </mesh>
             <mesh
@@ -664,6 +889,22 @@ function LandmarkBeacons({
             >
               <meshBasicMaterial color={color} toneMapped={false} />
             </mesh>
+            {/* Soft AdditiveBlending radial light halo (zero post-processing cost) */}
+            <sprite
+              position={[0, spireHeight + 0.08, 0]}
+              scale={[haloSize, haloSize, 1]}
+              raycast={() => null}
+            >
+              <spriteMaterial
+                map={glowTexture}
+                color={color}
+                blending={THREE.AdditiveBlending}
+                transparent
+                opacity={theme.isLight ? 0.28 : 0.82}
+                depthWrite={false}
+                toneMapped={false}
+              />
+            </sprite>
           </group>
         )
       })}
@@ -675,6 +916,7 @@ interface BuildingsLayerProps {
   buildings: BuildingNode[]
   graph: DependencyGraph
   displayColorMap: Map<string, string>
+  textures: BuildingTextureSet
   boundsRadius: number
   hoveredId: string | null
   selectedId: string | null
@@ -689,6 +931,7 @@ function BuildingsLayer({
   buildings,
   graph,
   displayColorMap,
+  textures,
   boundsRadius,
   hoveredId,
   selectedId,
@@ -785,8 +1028,7 @@ function BuildingsLayer({
   )
 
   const originBuilding = useMemo(
-    () =>
-      blastRadius ? buildings.find((b) => b.id === blastRadius.originPath) ?? null : null,
+    () => (blastRadius ? buildings.find((b) => b.id === blastRadius.originPath) ?? null : null),
     [buildings, blastRadius],
   )
 
@@ -837,6 +1079,7 @@ function BuildingsLayer({
       <InstancedBuildingGroup
         buildings={dimmedBuildings}
         displayColorMap={displayColorMap}
+        textures={textures}
         hoveredId={hoveredId}
         selectedId={selectedId}
         outgoingSet={outgoingSet}
@@ -851,6 +1094,7 @@ function BuildingsLayer({
       <InstancedBuildingGroup
         buildings={activeBuildings}
         displayColorMap={displayColorMap}
+        textures={textures}
         hoveredId={hoveredId}
         selectedId={selectedId}
         outgoingSet={outgoingSet}
@@ -868,15 +1112,14 @@ function BuildingsLayer({
           graph={graph}
           selectedId={selectedId}
           theme={theme}
+          glowTexture={textures.glowSpriteTexture}
         />
       )}
 
-      {/* Expanding ground shockwave ripple in Simulate Impact mode */}
       {originBuilding && <ShockwaveRipple origin={originBuilding} maxRadius={boundsRadius} />}
 
-      {/* Ring & wireframe highlights for connected / impacted / traced buildings */}
       {connectedHighlights.map(({ building, color }) => {
-        const ringRadius = Math.max(building.width, building.depth) * 0.86
+        const ringRadius = Math.max(building.width, building.depth) * 0.88
         return (
           <group key={`conn-${building.id}`}>
             <mesh
@@ -905,7 +1148,6 @@ function BuildingsLayer({
         )
       })}
 
-      {/* Numbered step badges above shortest path chain buildings */}
       {orderedPathBuildings.map(({ building, step }) => (
         <PathStepBadge key={`step-${building.id}-${step}`} building={building} step={step} />
       ))}
@@ -932,6 +1174,7 @@ function BuildingsLayer({
                   LANGUAGE_PALETTE[selectedBuilding.file.category].emissive
           }
           isLight={theme.isLight}
+          glowTexture={textures.glowSpriteTexture}
         />
       )}
     </group>
@@ -960,9 +1203,9 @@ function HoverHighlight({
         <meshStandardMaterial
           color={color}
           emissive={color}
-          emissiveIntensity={isLight ? 0.5 : 1.15}
+          emissiveIntensity={isLight ? 0.45 : 1.05}
           transparent
-          opacity={0.24}
+          opacity={0.22}
           depthWrite={false}
         />
       </mesh>
@@ -982,14 +1225,17 @@ function SelectedHighlight({
   building,
   color,
   isLight,
+  glowTexture,
 }: {
   building: BuildingNode
   color: string
   isLight: boolean
+  glowTexture: THREE.CanvasTexture
 }) {
   const ringRef = useRef<THREE.Mesh | null>(null)
   const beaconRef = useRef<THREE.Mesh | null>(null)
   const centerY = PAD_HEIGHT + building.height / 2
+  const topY = getBuildingTopY(building.height)
   const outlineColor = isLight ? '#0969da' : '#f8fafc'
 
   useFrame(({ clock }) => {
@@ -1004,8 +1250,7 @@ function SelectedHighlight({
     }
   })
 
-  const ringRadius = Math.max(building.width, building.depth) * 0.96
-  const crownOffset = building.height >= 4.2 ? CROWN_HEIGHT : 0
+  const ringRadius = Math.max(building.width, building.depth) * 0.98
 
   return (
     <group>
@@ -1020,12 +1265,8 @@ function SelectedHighlight({
 
       <mesh
         ref={beaconRef}
-        position={[
-          building.x,
-          PAD_HEIGHT + building.height + ROOF_HEIGHT + crownOffset + 0.08,
-          building.z,
-        ]}
-        scale={[building.width * 0.68, 0.12, building.depth * 0.68]}
+        position={[building.x, topY + 0.08, building.z]}
+        scale={[building.width * 0.62, 0.12, building.depth * 0.62]}
         geometry={SHARED_BOX_GEOMETRY}
         raycast={() => null}
       >
@@ -1036,6 +1277,22 @@ function SelectedHighlight({
           toneMapped={false}
         />
       </mesh>
+
+      <sprite
+        position={[building.x, topY + 0.25, building.z]}
+        scale={[2.6, 2.6, 1]}
+        raycast={() => null}
+      >
+        <spriteMaterial
+          map={glowTexture}
+          color={color}
+          blending={THREE.AdditiveBlending}
+          transparent
+          opacity={isLight ? 0.24 : 0.72}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </sprite>
 
       <mesh
         ref={ringRef}
@@ -1253,6 +1510,14 @@ export function CityScene({
 }: CitySceneProps) {
   const { bounds } = layout
 
+  // Reusable procedural CanvasTextures (created once, cleanly disposed on unmount)
+  const textures = useMemo(() => createBuildingTextureSet(), [])
+  useEffect(() => {
+    return () => {
+      textures.dispose()
+    }
+  }, [textures])
+
   const districtColorMap = useMemo(
     () => buildDistrictColorMap(layout.districts),
     [layout.districts],
@@ -1261,7 +1526,6 @@ export function CityScene({
   const displayColorMap = useMemo(() => {
     const map = new Map<string, string>()
 
-    // Phase 5 override: Simulate Impact colors buildings by hop distance
     if (blastRadius) {
       for (const b of layout.buildings) {
         const hop = blastRadius.hopMap.get(b.id)
@@ -1274,7 +1538,6 @@ export function CityScene({
       return map
     }
 
-    // Phase 5 override: Trace Path highlights chain in emerald
     if (shortestPath) {
       const pathSet = new Set(shortestPath.path)
       for (const b of layout.buildings) {
@@ -1312,7 +1575,8 @@ export function CityScene({
           map.set(b.id, mutedSlate)
           continue
         }
-        const ageDays = newestTs > 0 ? Math.max(0, (newestTs - Date.parse(stats.latestDate)) / 86_400_000) : 0
+        const ageDays =
+          newestTs > 0 ? Math.max(0, (newestTs - Date.parse(stats.latestDate)) / 86_400_000) : 0
         const recencyBoost = Math.max(0, 1 - ageDays / 30)
         const touchNorm = stats.touchCount / maxTouch
         const intensity = Math.min(1, touchNorm * 0.65 + recencyBoost * 0.35)
@@ -1339,7 +1603,16 @@ export function CityScene({
       map.set(id, riskScoreToColor((score - minScore) / span))
     }
     return map
-  }, [blastRadius, shortestPath, colorMode, layout.buildings, districtColorMap, graph.importedBy, activity, theme.isLight])
+  }, [
+    blastRadius,
+    shortestPath,
+    colorMode,
+    layout.buildings,
+    districtColorMap,
+    graph.importedBy,
+    activity,
+    theme.isLight,
+  ])
 
   const initialPos = useMemo(() => {
     const r = Math.max(18, bounds.radius)
@@ -1361,7 +1634,7 @@ export function CityScene({
         onPointerMissed={() => onSelect(null)}
       >
         <color attach="background" args={[theme.scene.background]} />
-        <fog attach="fog" args={[theme.scene.fogColor, bounds.radius * 2.1, bounds.radius * 5.2]} />
+        <fog attach="fog" args={[theme.scene.fogColor, bounds.radius * 2.1, bounds.radius * 5.0]} />
 
         <SkyDome theme={theme} radius={Math.max(40, bounds.radius)} />
 
@@ -1396,6 +1669,7 @@ export function CityScene({
           color={theme.scene.fillColor}
         />
 
+        {/* Ground plane receiving soft shadows */}
         <mesh
           rotation={[-Math.PI / 2, 0, 0]}
           position={[0, -0.02, 0]}
@@ -1424,6 +1698,13 @@ export function CityScene({
           infiniteGrid
         />
 
+        {/* Non-interactive surrounding low-rise metropolis fading into the horizon */}
+        <BackgroundMetropolis
+          cityWidth={bounds.width}
+          cityDepth={bounds.depth}
+          theme={theme}
+        />
+
         {layout.districts.map((district) => {
           const accentColor =
             colorMode === 'districts'
@@ -1445,6 +1726,7 @@ export function CityScene({
           buildings={layout.buildings}
           graph={graph}
           displayColorMap={displayColorMap}
+          textures={textures}
           boundsRadius={bounds.radius}
           hoveredId={hoveredId}
           selectedId={selectedId}

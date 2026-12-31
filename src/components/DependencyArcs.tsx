@@ -10,8 +10,9 @@ import {
 import type { BlastRadiusResult, ShortestPathResult } from '../lib/graphAnalysis'
 
 const PAD_HEIGHT = 0.24
-const ROOF_HEIGHT = 0.09
-const CROWN_HEIGHT = 0.16
+const ROOF_HEIGHT = 0.085
+const SETBACK_THRESHOLD = 3.8
+const SETBACK_HEIGHT_RATIO = 0.18
 const MAX_ALL_ROADS_EDGES = 260
 
 export const OUTGOING_COLOR = '#38bdf8' // cyan — files this building imports
@@ -29,8 +30,8 @@ interface ArcCurveData {
 }
 
 function getRoofAnchor(b: BuildingNode): [number, number, number] {
-  const crownOffset = b.height >= 4.2 ? CROWN_HEIGHT : 0
-  return [b.x, PAD_HEIGHT + b.height + ROOF_HEIGHT + crownOffset + 0.08, b.z]
+  const setbackH = b.height >= SETBACK_THRESHOLD ? b.height * SETBACK_HEIGHT_RATIO : 0
+  return [b.x, PAD_HEIGHT + b.height + setbackH + ROOF_HEIGHT + 0.08, b.z]
 }
 
 function buildArc(
