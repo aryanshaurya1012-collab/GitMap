@@ -131,14 +131,9 @@ export function TopBar({
           <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500/30 to-indigo-500/30 ring-1 ring-sky-400/40">
             <Building2 className="h-4 w-4 text-sky-300" />
           </div>
-          <div className="flex flex-col leading-none">
-            <span className="text-sm font-bold tracking-tight text-white">
-              Git<span className="text-sky-400">Map</span>
-            </span>
-            <span className="mt-0.5 hidden text-[10px] font-medium text-slate-400 sm:block">
-              3D Codebase Explorer
-            </span>
-          </div>
+          <span className="text-[15px] font-bold tracking-tight text-white">
+            Git<span className="text-sky-400">Map</span>
+          </span>
         </div>
 
         <div className="hidden h-6 w-px bg-white/10 md:block" />
