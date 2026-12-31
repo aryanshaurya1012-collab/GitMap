@@ -186,6 +186,14 @@
   color: #5b21b6;
 }
 
+[data-theme="light"] .glass-panel .text-orange-200 {
+  color: #c2410c;
+}
+
+[data-theme="light"] .glass-panel .text-yellow-200 {
+  color: #854d0e;
+}
+
 [data-theme="light"] .glass-panel .code-viewer-surface {
   background-color: #f6f8fa;
   color: #1f2328;

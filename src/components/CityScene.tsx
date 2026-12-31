@@ -20,6 +20,12 @@ import {
   computeFileRiskScore,
   riskScoreToColor,
 } from '../lib/architect'
+import {
+  IMPACT_HOP_COLORS,
+  TRACE_PATH_COLOR,
+  getHopColor,
+} from '../lib/graphAnalysis'
+import type { BlastRadiusResult, ShortestPathResult } from '../lib/graphAnalysis'
 import { DependencyArcs, INCOMING_COLOR, OUTGOING_COLOR } from './DependencyArcs'
 
 const PAD_HEIGHT = 0.24
@@ -59,7 +65,6 @@ const SKY_FRAGMENT_SHADER = `
     vec3 base = mix(uBottom, uMid, smoothstep(0.32, 0.62, h));
     base = mix(base, uTop, smoothstep(0.58, 0.96, h));
 
-    // Soft atmospheric aurora ribbons near the horizon
     float angle = atan(dir.z, dir.x);
     float horizonBand = exp(-pow((dir.y - 0.18) * 3.1, 2.0));
     float waveA = 0.5 + 0.5 * sin(angle * 2.0 + uTime * 0.12 + dir.y * 3.0);
@@ -87,7 +92,6 @@ function SkyDome({ theme, radius }: { theme: StudioTheme; radius: number }) {
       uAuroraStrength: { value: theme.scene.auroraStrength },
       uTime: { value: 0 },
     }),
-    // Only allocate uniforms once; update values reactively in useEffect below
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
@@ -144,7 +148,6 @@ function createDistrictPillTexture(
   if (ctx) {
     ctx.clearRect(0, 0, width, height)
 
-    // Crisp pill backdrop
     ctx.fillStyle = theme.scene.labelBg
     ctx.strokeStyle = theme.scene.labelBorder
     ctx.lineWidth = 4
@@ -153,20 +156,17 @@ function createDistrictPillTexture(
     ctx.fill()
     ctx.stroke()
 
-    // Colored indicator dot
     ctx.fillStyle = accentColor
     ctx.beginPath()
     ctx.arc(50, height / 2, 12, 0, Math.PI * 2)
     ctx.fill()
 
-    // Folder name
     ctx.font = '700 34px "JetBrains Mono", Consolas, monospace'
     ctx.fillStyle = theme.scene.labelText
     ctx.textBaseline = 'middle'
     ctx.textAlign = 'left'
     ctx.fillText(label, 78, height / 2 + 1)
 
-    // Count pill on right
     const countStr = `${fileCount}`
     ctx.font = '700 28px "JetBrains Mono", Consolas, monospace'
     ctx.fillStyle = theme.scene.labelCount
@@ -179,6 +179,112 @@ function createDistrictPillTexture(
   texture.anisotropy = 4
   texture.needsUpdate = true
   return texture
+}
+
+function createStepBadgeTexture(stepNumber: number): THREE.CanvasTexture {
+  const size = 128
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size)
+
+    ctx.fillStyle = '#064e3b'
+    ctx.strokeStyle = '#34d399'
+    ctx.lineWidth = 10
+    ctx.beginPath()
+    ctx.arc(size / 2, size / 2, 50, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+
+    ctx.font = '800 58px "JetBrains Mono", Consolas, monospace'
+    ctx.fillStyle = '#ecfdf5'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(String(stepNumber), size / 2, size / 2 + 3)
+  }
+
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  return texture
+}
+
+function PathStepBadge({ building, step }: { building: BuildingNode; step: number }) {
+  const texture = useMemo(() => createStepBadgeTexture(step), [step])
+
+  useEffect(() => {
+    return () => {
+      texture.dispose()
+    }
+  }, [texture])
+
+  const crownOffset = building.height >= 4.2 ? CROWN_HEIGHT : 0
+  const y = PAD_HEIGHT + building.height + ROOF_HEIGHT + crownOffset + 1.15
+
+  return (
+    <sprite position={[building.x, y, building.z]} scale={[1.35, 1.35, 1]} raycast={() => null}>
+      <spriteMaterial map={texture} transparent depthTest={false} sizeAttenuation />
+    </sprite>
+  )
+}
+
+/**
+ * Dual expanding 3D shockwave rings radiating outward from the origin building
+ * during Multi-Hop "Simulate Impact" mode.
+ */
+function ShockwaveRipple({
+  origin,
+  maxRadius,
+}: {
+  origin: BuildingNode
+  maxRadius: number
+}) {
+  const ring1Ref = useRef<THREE.Mesh | null>(null)
+  const ring2Ref = useRef<THREE.Mesh | null>(null)
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime()
+    const updateRing = (mesh: THREE.Mesh | null, offset: number) => {
+      if (!mesh) return
+      const phase = ((t * 0.42 + offset) % 1)
+      const scale = 1 + phase * Math.max(12, maxRadius * 0.9)
+      mesh.scale.set(scale, scale, 1)
+      const mat = mesh.material as THREE.MeshBasicMaterial
+      mat.opacity = Math.pow(1 - phase, 1.55) * 0.72
+    }
+    updateRing(ring1Ref.current, 0)
+    updateRing(ring2Ref.current, 0.5)
+  })
+
+  return (
+    <group position={[origin.x, PAD_HEIGHT + 0.05, origin.z]}>
+      <mesh ref={ring1Ref} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+        <ringGeometry args={[0.88, 1.0, 64]} />
+        <meshBasicMaterial
+          color="#ef4444"
+          transparent
+          opacity={0.65}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
+      <mesh ref={ring2Ref} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+        <ringGeometry args={[0.88, 1.0, 64]} />
+        <meshBasicMaterial
+          color="#f97316"
+          transparent
+          opacity={0.5}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+          toneMapped={false}
+        />
+      </mesh>
+    </group>
+  )
 }
 
 function DistrictPad({
@@ -211,7 +317,6 @@ function DistrictPad({
 
   return (
     <group>
-      {/* Raised architectural district slab */}
       <mesh
         position={[district.x, PAD_HEIGHT / 2, district.z]}
         scale={[district.width, PAD_HEIGHT, district.depth]}
@@ -225,7 +330,6 @@ function DistrictPad({
         />
       </mesh>
 
-      {/* Crisp district border outline */}
       <lineSegments
         position={[district.x, PAD_HEIGHT / 2 + 0.005, district.z]}
         scale={[district.width + 0.02, PAD_HEIGHT + 0.01, district.depth + 0.02]}
@@ -239,19 +343,13 @@ function DistrictPad({
         />
       </lineSegments>
 
-      {/* Readable floating pill label anchored at front edge of the district */}
       {showLabels && (
         <sprite
           position={[district.x, PAD_HEIGHT + 0.85, labelZ]}
           scale={[spriteWidth, spriteHeight, 1]}
           raycast={() => null}
         >
-          <spriteMaterial
-            map={pillTexture}
-            transparent
-            depthTest={false}
-            sizeAttenuation
-          />
+          <spriteMaterial map={pillTexture} transparent depthTest={false} sizeAttenuation />
         </sprite>
       )}
     </group>
@@ -265,6 +363,7 @@ interface InstancedGroupProps {
   selectedId: string | null
   outgoingSet: Set<string>
   incomingSet: Set<string>
+  overrideHighlightActive: boolean
   dimmed: boolean
   theme: StudioTheme
   onHover: (info: HoverInfo | null) => void
@@ -278,6 +377,7 @@ function InstancedBuildingGroup({
   selectedId,
   outgoingSet,
   incomingSet,
+  overrideHighlightActive,
   dimmed,
   theme,
   onHover,
@@ -354,29 +454,35 @@ function InstancedBuildingGroup({
       const baseHex = displayColorMap.get(b.id) ?? b.color
       tempColor.set(baseHex)
       if (dimmed && !isHovered) {
-        tempColor.lerp(dimTint, 0.72)
-      } else if (isSelected) {
-        tempColor.lerp(whiteColor, 0.36)
-      } else if (isIncoming) {
-        tempColor.lerp(inTint, 0.34)
-      } else if (isOutgoing) {
-        tempColor.lerp(outTint, 0.3)
+        tempColor.lerp(dimTint, 0.74)
+      } else if (!overrideHighlightActive) {
+        if (isSelected) {
+          tempColor.lerp(whiteColor, 0.36)
+        } else if (isIncoming) {
+          tempColor.lerp(inTint, 0.34)
+        } else if (isOutgoing) {
+          tempColor.lerp(outTint, 0.3)
+        } else if (isHovered) {
+          tempColor.lerp(whiteColor, 0.25)
+        }
       } else if (isHovered) {
-        tempColor.lerp(whiteColor, 0.25)
+        tempColor.lerp(whiteColor, 0.22)
       }
       body.setColorAt(i, tempColor)
 
-      tempColor.set(baseHex).lerp(whiteColor, theme.isLight ? 0.14 : 0.28)
+      tempColor.set(baseHex).lerp(whiteColor, theme.isLight ? 0.14 : 0.26)
       if (dimmed && !isHovered) {
-        tempColor.lerp(dimTint, 0.78)
-      } else if (isSelected) {
-        tempColor.lerp(whiteColor, 0.5)
-      } else if (isIncoming) {
-        tempColor.copy(inTint).lerp(whiteColor, 0.22)
-      } else if (isOutgoing) {
-        tempColor.copy(outTint).lerp(whiteColor, 0.22)
-      } else if (isHovered) {
-        tempColor.lerp(whiteColor, 0.45)
+        tempColor.lerp(dimTint, 0.8)
+      } else if (!overrideHighlightActive) {
+        if (isSelected) {
+          tempColor.lerp(whiteColor, 0.5)
+        } else if (isIncoming) {
+          tempColor.copy(inTint).lerp(whiteColor, 0.22)
+        } else if (isOutgoing) {
+          tempColor.copy(outTint).lerp(whiteColor, 0.22)
+        } else if (isHovered) {
+          tempColor.lerp(whiteColor, 0.45)
+        }
       }
       roof.setColorAt(i, tempColor)
     }
@@ -385,7 +491,7 @@ function InstancedBuildingGroup({
       for (let i = 0; i < tallBuildings.length; i++) {
         const b = tallBuildings[i]
         const baseHex = displayColorMap.get(b.id) ?? b.color
-        tempColor.set(baseHex).lerp(whiteColor, theme.isLight ? 0.28 : 0.42)
+        tempColor.set(baseHex).lerp(whiteColor, theme.isLight ? 0.26 : 0.4)
         crown.setColorAt(i, tempColor)
       }
       if (crown.instanceColor) crown.instanceColor.needsUpdate = true
@@ -401,6 +507,7 @@ function InstancedBuildingGroup({
     selectedId,
     outgoingSet,
     incomingSet,
+    overrideHighlightActive,
     dimmed,
     theme.isLight,
     tempColor,
@@ -449,7 +556,7 @@ function InstancedBuildingGroup({
       >
         <meshStandardMaterial
           color="#ffffff"
-          roughness={dimmed ? 0.85 : theme.isLight ? 0.48 : 0.34}
+          roughness={dimmed ? 0.86 : theme.isLight ? 0.46 : 0.34}
           metalness={dimmed ? 0.08 : theme.isLight ? 0.12 : 0.28}
           transparent={dimmed}
           opacity={dimmed ? theme.scene.dimOpacity : 1}
@@ -468,15 +575,14 @@ function InstancedBuildingGroup({
           color="#ffffff"
           roughness={dimmed ? 0.75 : theme.isLight ? 0.35 : 0.22}
           metalness={dimmed ? 0.1 : theme.isLight ? 0.18 : 0.45}
-          emissive={dimmed || theme.isLight ? '#000000' : '#1e293b'}
-          emissiveIntensity={dimmed || theme.isLight ? 0 : 0.42}
+          emissive={dimmed || theme.isLight ? '#000000' : overrideHighlightActive ? '#18181b' : '#1e293b'}
+          emissiveIntensity={dimmed || theme.isLight ? 0 : overrideHighlightActive ? 0.55 : 0.42}
           transparent={dimmed}
           opacity={dimmed ? theme.scene.dimOpacity * 0.9 : 1}
           depthWrite={!dimmed}
         />
       </instancedMesh>
 
-      {/* Stepped architectural crown plates on taller skyscrapers */}
       {!dimmed && tallBuildings.length > 0 && (
         <instancedMesh
           key={`crown-${tallBuildings.length}`}
@@ -496,10 +602,6 @@ function InstancedBuildingGroup({
   )
 }
 
-/**
- * Glowing rooftop antennas/beacons on Core Hub files (3+ incoming dependents)
- * and Entrypoints (index.*, main.*, App.*, router.*, server.*).
- */
 function LandmarkBeacons({
   buildings,
   graph,
@@ -572,8 +674,11 @@ interface BuildingsLayerProps {
   buildings: BuildingNode[]
   graph: DependencyGraph
   displayColorMap: Map<string, string>
+  boundsRadius: number
   hoveredId: string | null
   selectedId: string | null
+  blastRadius: BlastRadiusResult | null
+  shortestPath: ShortestPathResult | null
   theme: StudioTheme
   onHover: (info: HoverInfo | null) => void
   onSelect: (building: BuildingNode) => void
@@ -583,19 +688,58 @@ function BuildingsLayer({
   buildings,
   graph,
   displayColorMap,
+  boundsRadius,
   hoveredId,
   selectedId,
+  blastRadius,
+  shortestPath,
   theme,
   onHover,
   onSelect,
 }: BuildingsLayerProps) {
-  const { outgoingSet, incomingSet, activeBuildings, dimmedBuildings } = useMemo(() => {
+  const overrideHighlightActive = Boolean(blastRadius || shortestPath)
+
+  const { outgoingSet, incomingSet, activeBuildings, dimmedBuildings, pathSet } = useMemo(() => {
+    if (blastRadius) {
+      const active: BuildingNode[] = []
+      const dim: BuildingNode[] = []
+      for (const b of buildings) {
+        if (blastRadius.hopMap.has(b.id)) active.push(b)
+        else dim.push(b)
+      }
+      return {
+        outgoingSet: new Set<string>(),
+        incomingSet: new Set<string>(),
+        activeBuildings: active,
+        dimmedBuildings: dim,
+        pathSet: new Set<string>(),
+      }
+    }
+
+    if (shortestPath) {
+      const pSet = new Set<string>(shortestPath.path)
+      const active: BuildingNode[] = []
+      const dim: BuildingNode[] = []
+      for (const b of buildings) {
+        if (pSet.has(b.id)) active.push(b)
+        else dim.push(b)
+      }
+      return {
+        outgoingSet: new Set<string>(),
+        incomingSet: new Set<string>(),
+        activeBuildings: active,
+        dimmedBuildings: dim,
+        pathSet: pSet,
+      }
+    }
+
     if (!selectedId) {
       return {
         outgoingSet: new Set<string>(),
         incomingSet: new Set<string>(),
         activeBuildings: buildings,
         dimmedBuildings: [] as BuildingNode[],
+        pathSet: new Set<string>(),
       }
     }
 
@@ -618,8 +762,9 @@ function BuildingsLayer({
       incomingSet: inc,
       activeBuildings: active,
       dimmedBuildings: dim,
+      pathSet: new Set<string>(),
     }
-  }, [buildings, graph.imports, graph.importedBy, selectedId])
+  }, [buildings, graph.imports, graph.importedBy, selectedId, blastRadius, shortestPath])
 
   useEffect(() => {
     document.body.style.cursor = hoveredId ? 'pointer' : 'auto'
@@ -638,7 +783,41 @@ function BuildingsLayer({
     [buildings, selectedId],
   )
 
+  const originBuilding = useMemo(
+    () =>
+      blastRadius ? buildings.find((b) => b.id === blastRadius.originPath) ?? null : null,
+    [buildings, blastRadius],
+  )
+
+  const orderedPathBuildings = useMemo(() => {
+    if (!shortestPath) return []
+    const map = new Map<string, BuildingNode>()
+    for (const b of buildings) map.set(b.id, b)
+    return shortestPath.path
+      .map((p, idx) => {
+        const b = map.get(p)
+        return b ? { building: b, step: idx + 1 } : null
+      })
+      .filter((item): item is { building: BuildingNode; step: number } => item !== null)
+  }, [shortestPath, buildings])
+
   const connectedHighlights = useMemo(() => {
+    if (blastRadius) {
+      const items: Array<{ building: BuildingNode; color: string }> = []
+      for (const b of activeBuildings) {
+        const hop = blastRadius.hopMap.get(b.id)
+        if (hop === undefined || hop === 0) continue
+        items.push({ building: b, color: getHopColor(hop) })
+      }
+      return items
+    }
+
+    if (shortestPath) {
+      return activeBuildings
+        .filter((b) => pathSet.has(b.id))
+        .map((b) => ({ building: b, color: TRACE_PATH_COLOR }))
+    }
+
     if (!selectedId) return []
     const items: Array<{ building: BuildingNode; color: string }> = []
     for (const b of activeBuildings) {
@@ -650,7 +829,7 @@ function BuildingsLayer({
       }
     }
     return items
-  }, [selectedId, activeBuildings, incomingSet, outgoingSet])
+  }, [blastRadius, shortestPath, selectedId, activeBuildings, incomingSet, outgoingSet, pathSet])
 
   return (
     <group>
@@ -661,6 +840,7 @@ function BuildingsLayer({
         selectedId={selectedId}
         outgoingSet={outgoingSet}
         incomingSet={incomingSet}
+        overrideHighlightActive={overrideHighlightActive}
         dimmed
         theme={theme}
         onHover={onHover}
@@ -674,48 +854,60 @@ function BuildingsLayer({
         selectedId={selectedId}
         outgoingSet={outgoingSet}
         incomingSet={incomingSet}
+        overrideHighlightActive={overrideHighlightActive}
         dimmed={false}
         theme={theme}
         onHover={onHover}
         onSelect={onSelect}
       />
 
-      <LandmarkBeacons
-        buildings={buildings}
-        graph={graph}
-        selectedId={selectedId}
-        theme={theme}
-      />
+      {!overrideHighlightActive && (
+        <LandmarkBeacons
+          buildings={buildings}
+          graph={graph}
+          selectedId={selectedId}
+          theme={theme}
+        />
+      )}
 
+      {/* Expanding ground shockwave ripple in Simulate Impact mode */}
+      {originBuilding && <ShockwaveRipple origin={originBuilding} maxRadius={boundsRadius} />}
+
+      {/* Ring & wireframe highlights for connected / impacted / traced buildings */}
       {connectedHighlights.map(({ building, color }) => {
-        const ringRadius = Math.max(building.width, building.depth) * 0.84
+        const ringRadius = Math.max(building.width, building.depth) * 0.86
         return (
           <group key={`conn-${building.id}`}>
             <mesh
-              position={[building.x, PAD_HEIGHT + 0.02, building.z]}
+              position={[building.x, PAD_HEIGHT + 0.025, building.z]}
               rotation={[-Math.PI / 2, 0, 0]}
               raycast={() => null}
             >
-              <ringGeometry args={[ringRadius * 0.82, ringRadius, 32]} />
+              <ringGeometry args={[ringRadius * 0.8, ringRadius, 32]} />
               <meshBasicMaterial
                 color={color}
                 transparent
-                opacity={0.85}
+                opacity={0.88}
                 side={THREE.DoubleSide}
                 toneMapped={false}
               />
             </mesh>
             <lineSegments
               position={[building.x, PAD_HEIGHT + building.height / 2, building.z]}
-              scale={[building.width * 1.05, building.height + 0.06, building.depth * 1.05]}
+              scale={[building.width * 1.06, building.height + 0.08, building.depth * 1.06]}
               geometry={SHARED_EDGES_GEOMETRY}
               raycast={() => null}
             >
-              <lineBasicMaterial color={color} transparent opacity={0.78} />
+              <lineBasicMaterial color={color} transparent opacity={0.85} />
             </lineSegments>
           </group>
         )
       })}
+
+      {/* Numbered step badges above shortest path chain buildings */}
+      {orderedPathBuildings.map(({ building, step }) => (
+        <PathStepBadge key={`step-${building.id}-${step}`} building={building} step={step} />
+      ))}
 
       {hoveredBuilding && (
         <HoverHighlight
@@ -731,8 +923,12 @@ function BuildingsLayer({
         <SelectedHighlight
           building={selectedBuilding}
           color={
-            displayColorMap.get(selectedBuilding.id) ??
-            LANGUAGE_PALETTE[selectedBuilding.file.category].emissive
+            blastRadius
+              ? IMPACT_HOP_COLORS.hop1
+              : shortestPath
+                ? TRACE_PATH_COLOR
+                : displayColorMap.get(selectedBuilding.id) ??
+                  LANGUAGE_PALETTE[selectedBuilding.file.category].emissive
           }
           isLight={theme.isLight}
         />
@@ -793,21 +989,21 @@ function SelectedHighlight({
   const ringRef = useRef<THREE.Mesh | null>(null)
   const beaconRef = useRef<THREE.Mesh | null>(null)
   const centerY = PAD_HEIGHT + building.height / 2
-  const outlineColor = isLight ? '#0969da' : '#e0f2fe'
+  const outlineColor = isLight ? '#0969da' : '#f8fafc'
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime()
     if (ringRef.current) {
-      const pulse = 1 + Math.sin(t * 3.4) * 0.1
+      const pulse = 1 + Math.sin(t * 3.6) * 0.12
       ringRef.current.scale.set(pulse, pulse, 1)
     }
     if (beaconRef.current) {
       const mat = beaconRef.current.material as THREE.MeshStandardMaterial
-      mat.emissiveIntensity = (isLight ? 0.8 : 1.3) + Math.sin(t * 3.4) * 0.4
+      mat.emissiveIntensity = (isLight ? 0.9 : 1.4) + Math.sin(t * 3.6) * 0.45
     }
   })
 
-  const ringRadius = Math.max(building.width, building.depth) * 0.94
+  const ringRadius = Math.max(building.width, building.depth) * 0.96
   const crownOffset = building.height >= 4.2 ? CROWN_HEIGHT : 0
 
   return (
@@ -818,35 +1014,39 @@ function SelectedHighlight({
         geometry={SHARED_EDGES_GEOMETRY}
         raycast={() => null}
       >
-        <lineBasicMaterial color={outlineColor} />
+        <lineBasicMaterial color={color} />
       </lineSegments>
 
       <mesh
         ref={beaconRef}
-        position={[building.x, PAD_HEIGHT + building.height + ROOF_HEIGHT + crownOffset + 0.08, building.z]}
-        scale={[building.width * 0.65, 0.11, building.depth * 0.65]}
+        position={[
+          building.x,
+          PAD_HEIGHT + building.height + ROOF_HEIGHT + crownOffset + 0.08,
+          building.z,
+        ]}
+        scale={[building.width * 0.68, 0.12, building.depth * 0.68]}
         geometry={SHARED_BOX_GEOMETRY}
         raycast={() => null}
       >
         <meshStandardMaterial
           color="#f8fafc"
           emissive={color}
-          emissiveIntensity={1.4}
+          emissiveIntensity={1.5}
           toneMapped={false}
         />
       </mesh>
 
       <mesh
         ref={ringRef}
-        position={[building.x, PAD_HEIGHT + 0.025, building.z]}
+        position={[building.x, PAD_HEIGHT + 0.03, building.z]}
         rotation={[-Math.PI / 2, 0, 0]}
         raycast={() => null}
       >
-        <ringGeometry args={[ringRadius * 0.85, ringRadius, 36]} />
+        <ringGeometry args={[ringRadius * 0.84, ringRadius, 36]} />
         <meshBasicMaterial
           color={outlineColor}
           transparent
-          opacity={0.92}
+          opacity={0.94}
           side={THREE.DoubleSide}
           toneMapped={false}
         />
@@ -1017,6 +1217,8 @@ interface CitySceneProps {
   showLabels: boolean
   hoveredId: string | null
   selectedId: string | null
+  blastRadius: BlastRadiusResult | null
+  shortestPath: ShortestPathResult | null
   arcViewMode: ArcViewMode
   autoOrbit: boolean
   focusTarget: CameraFocusRequest
@@ -1036,6 +1238,8 @@ export function CityScene({
   showLabels,
   hoveredId,
   selectedId,
+  blastRadius,
+  shortestPath,
   arcViewMode,
   autoOrbit,
   focusTarget,
@@ -1053,6 +1257,28 @@ export function CityScene({
 
   const displayColorMap = useMemo(() => {
     const map = new Map<string, string>()
+
+    // Phase 5 override: Simulate Impact colors buildings by hop distance
+    if (blastRadius) {
+      for (const b of layout.buildings) {
+        const hop = blastRadius.hopMap.get(b.id)
+        if (hop !== undefined) {
+          map.set(b.id, getHopColor(hop))
+        } else {
+          map.set(b.id, b.color)
+        }
+      }
+      return map
+    }
+
+    // Phase 5 override: Trace Path highlights chain in emerald
+    if (shortestPath) {
+      const pathSet = new Set(shortestPath.path)
+      for (const b of layout.buildings) {
+        map.set(b.id, pathSet.has(b.id) ? TRACE_PATH_COLOR : b.color)
+      }
+      return map
+    }
 
     if (colorMode === 'language') {
       for (const b of layout.buildings) {
@@ -1085,7 +1311,7 @@ export function CityScene({
       map.set(id, riskScoreToColor((score - minScore) / span))
     }
     return map
-  }, [colorMode, layout.buildings, districtColorMap, graph.importedBy])
+  }, [blastRadius, shortestPath, colorMode, layout.buildings, districtColorMap, graph.importedBy])
 
   const initialPos = useMemo(() => {
     const r = Math.max(18, bounds.radius)
@@ -1109,10 +1335,8 @@ export function CityScene({
         <color attach="background" args={[theme.scene.background]} />
         <fog attach="fog" args={[theme.scene.fogColor, bounds.radius * 2.1, bounds.radius * 5.2]} />
 
-        {/* Multi-color atmospheric sky dome */}
         <SkyDome theme={theme} radius={Math.max(40, bounds.radius)} />
 
-        {/* Theme-calibrated architectural lighting */}
         <ambientLight intensity={theme.scene.ambientIntensity} color={theme.scene.ambientColor} />
         <hemisphereLight
           args={[theme.scene.hemiSky, theme.scene.hemiGround, theme.scene.hemiIntensity]}
@@ -1144,7 +1368,6 @@ export function CityScene({
           color={theme.scene.fillColor}
         />
 
-        {/* Ground plane receiving soft shadows */}
         <mesh
           rotation={[-Math.PI / 2, 0, 0]}
           position={[0, -0.02, 0]}
@@ -1194,8 +1417,11 @@ export function CityScene({
           buildings={layout.buildings}
           graph={graph}
           displayColorMap={displayColorMap}
+          boundsRadius={bounds.radius}
           hoveredId={hoveredId}
           selectedId={selectedId}
+          blastRadius={blastRadius}
+          shortestPath={shortestPath}
           theme={theme}
           onHover={onHover}
           onSelect={(building) => onSelect(building)}
@@ -1208,6 +1434,8 @@ export function CityScene({
           arcViewMode={arcViewMode}
           webColor={theme.scene.arcWebColor}
           webOpacity={theme.scene.arcWebOpacity}
+          blastRadius={blastRadius}
+          shortestPath={shortestPath}
         />
 
         <CameraRig

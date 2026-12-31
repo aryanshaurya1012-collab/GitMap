@@ -15,9 +15,12 @@ import {
   Lightbulb,
   Loader2,
   Package,
+  Route,
+  Search,
   Settings2,
   Sparkles,
   X,
+  Zap,
 } from 'lucide-react'
 import type {
   BuildingNode,
@@ -25,6 +28,7 @@ import type {
   ExportKind,
   GeminiExplanation,
   ParsedFileAnalysis,
+  RepoFile,
   RepoMeta,
   RiskLevel,
 } from '../types/repo'
@@ -39,14 +43,21 @@ import {
 
 interface FileInspectorProps {
   building: BuildingNode | null
+  allFiles: RepoFile[]
   repoMeta: RepoMeta
   repoKey: string
   geminiKey: string
   knownPaths: Set<string>
   graph: DependencyGraph
+  isSimulatingImpact: boolean
+  isTracingPath: boolean
+  traceError: string | null
   onClose: () => void
   onSelectPath: (path: string) => void
   onFocusBuilding: (building: BuildingNode) => void
+  onToggleImpactSimulation: (path: string) => void
+  onTracePathTo: (targetPath: string) => void
+  onClearTracePath: () => void
   onOpenSettings: () => void
   onFileAnalyzed?: (analysis: ParsedFileAnalysis) => void
 }
@@ -254,18 +265,27 @@ function CodeViewer({ content, extension }: { content: string; extension: string
 
 export function FileInspector({
   building,
+  allFiles,
   repoMeta,
   repoKey,
   geminiKey,
   knownPaths,
   graph,
+  isSimulatingImpact,
+  isTracingPath,
+  traceError,
   onClose,
   onSelectPath,
   onFocusBuilding,
+  onToggleImpactSimulation,
+  onTracePathTo,
+  onClearTracePath,
   onOpenSettings,
   onFileAnalyzed,
 }: FileInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTab>('overview')
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [targetQuery, setTargetQuery] = useState('')
   const [fileState, setFileState] = useState<{
     key: string
     content: string | null
@@ -318,6 +338,20 @@ export function FileInspector({
     if (!building || content === null) return null
     return parseFileContent(building.id, content, knownPaths)
   }, [building, content, knownPaths])
+
+  const filteredTargetFiles = useMemo(() => {
+    if (!building || !pickerOpen) return []
+    const q = targetQuery.trim().toLowerCase()
+    return allFiles
+      .filter((f) => f.path !== building.id)
+      .filter((f) => !q || f.path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q))
+      .sort((a, b) => {
+        const aScore = (graph.importedBy[a.path]?.length ?? 0) + (graph.imports[a.path]?.length ?? 0)
+        const bScore = (graph.importedBy[b.path]?.length ?? 0) + (graph.imports[b.path]?.length ?? 0)
+        return bScore - aScore || a.path.localeCompare(b.path)
+      })
+      .slice(0, 24)
+  }, [allFiles, building, pickerOpen, targetQuery, graph.importedBy, graph.imports])
 
   useEffect(() => {
     if (!building || !liveAnalysis || !onFileAnalyzed) return
@@ -389,6 +423,107 @@ export function FileInspector({
         >
           <X className="h-4 w-4" />
         </button>
+      </div>
+
+      {/* Phase 5 Action Bar: Simulate Impact & Trace Path */}
+      <div className="flex flex-col gap-2 border-b border-white/10 px-3.5 py-2.5">
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setPickerOpen(false)
+              onToggleImpactSimulation(file.path)
+            }}
+            className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11.5px] font-semibold transition ${
+              isSimulatingImpact
+                ? 'border-rose-400/70 bg-rose-500 text-white shadow-sm shadow-rose-500/40'
+                : 'border-rose-400/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5" />
+            {isSimulatingImpact ? 'Exit Impact' : 'Simulate Impact'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (isTracingPath && !pickerOpen) {
+                onClearTracePath()
+              } else {
+                setPickerOpen((prev) => !prev)
+                setTargetQuery('')
+              }
+            }}
+            className={`flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11.5px] font-semibold transition ${
+              isTracingPath || pickerOpen
+                ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/40'
+                : 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+            }`}
+          >
+            <Route className="h-3.5 w-3.5" />
+            {isTracingPath && !pickerOpen ? 'Clear Path' : 'Trace Path'}
+          </button>
+        </div>
+
+        {/* Inline Searchable Target File Picker */}
+        {pickerOpen && (
+          <div className="rounded-xl border border-emerald-400/30 bg-slate-950/60 p-2">
+            <div className="relative flex items-center">
+              <Search className="pointer-events-none absolute left-2.5 h-3 w-3 text-emerald-400" />
+              <input
+                type="text"
+                autoFocus
+                value={targetQuery}
+                onChange={(e) => setTargetQuery(e.target.value)}
+                placeholder="Select target file..."
+                className="w-full rounded-lg border border-white/10 bg-white/[0.04] py-1.5 pl-7 pr-7 font-mono text-[11px] text-slate-100 placeholder-slate-500 outline-none focus:border-emerald-400/60"
+              />
+              <button
+                type="button"
+                onClick={() => setPickerOpen(false)}
+                className="absolute right-1.5 rounded p-0.5 text-slate-400 hover:text-white"
+                aria-label="Close target picker"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+            <div className="custom-scrollbar mt-1.5 max-h-[156px] overflow-y-auto">
+              {filteredTargetFiles.length === 0 ? (
+                <div className="px-2 py-3 text-center text-[11px] text-slate-500">
+                  No matching files
+                </div>
+              ) : (
+                filteredTargetFiles.map((tf) => (
+                  <button
+                    key={tf.path}
+                    type="button"
+                    onClick={() => {
+                      setPickerOpen(false)
+                      setTargetQuery('')
+                      onTracePathTo(tf.path)
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-emerald-500/15"
+                  >
+                    <span className="truncate font-mono text-[10.5px] text-slate-200">
+                      {tf.path}
+                    </span>
+                    <span className="shrink-0 font-mono text-[9.5px] text-slate-500">
+                      {tf.district}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Friendly inline message when no path connects the two files */}
+        {traceError && (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span className="flex-1">{traceError}</span>
+          </div>
+        )}
       </div>
 
       {/* Tabs */}

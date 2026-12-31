@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  ArrowRight,
   Camera,
   Crosshair,
   Flame,
@@ -13,8 +14,10 @@ import {
   Palette,
   Radar,
   RotateCcw,
+  Route,
   Tag,
   X,
+  Zap,
 } from 'lucide-react'
 import { DEMO_REPO } from './data/demoRepo'
 import { buildCityLayout } from './lib/cityLayout'
@@ -37,6 +40,11 @@ import {
   getSavedGeminiKey,
   saveGeminiKey,
 } from './lib/architect'
+import {
+  computeBlastRadius,
+  findShortestPath,
+} from './lib/graphAnalysis'
+import type { ShortestPathResult } from './lib/graphAnalysis'
 import { THEMES, getSavedTheme, saveTheme } from './lib/themes'
 import type {
   ArcViewMode,
@@ -64,6 +72,11 @@ interface BannerError {
   isRateLimit: boolean
 }
 
+function getBaseName(filePath: string): string {
+  const parts = filePath.split('/')
+  return parts[parts.length - 1] ?? filePath
+}
+
 export function App() {
   const [repoData, setRepoData] = useState<RepoData>(DEMO_REPO)
   const [inputValue, setInputValue] = useState('')
@@ -87,6 +100,11 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [insightsOpen, setInsightsOpen] = useState(false)
 
+  // Phase 5 mutual-exclusive modes
+  const [simulationOrigin, setSimulationOrigin] = useState<string | null>(null)
+  const [shortestPath, setShortestPath] = useState<ShortestPathResult | null>(null)
+  const [traceError, setTraceError] = useState<string | null>(null)
+
   const activeTheme = THEMES[themeId]
 
   useEffect(() => {
@@ -107,6 +125,11 @@ export function App() {
   const layout = useMemo(() => buildCityLayout(repoData.files), [repoData.files])
   const knownPaths = useMemo(() => new Set(repoData.files.map((f) => f.path)), [repoData.files])
 
+  const blastRadius = useMemo(
+    () => (simulationOrigin ? computeBlastRadius(simulationOrigin, graph) : null),
+    [simulationOrigin, graph],
+  )
+
   const repoReport = useMemo(
     () => buildRepoReport(repoData.files, graph, layout.districts),
     [repoData.files, graph, layout.districts],
@@ -121,6 +144,12 @@ export function App() {
     () => getScannableFiles(repoData.files, MAX_SCAN_FILES).length,
     [repoData.files],
   )
+
+  const clearPhase5Modes = useCallback(() => {
+    setSimulationOrigin(null)
+    setShortestPath(null)
+    setTraceError(null)
+  }, [])
 
   const abortActiveScan = useCallback(() => {
     if (scanAbortRef.current) {
@@ -208,6 +237,7 @@ export function App() {
 
   const handleLoadDemo = useCallback(() => {
     abortActiveScan()
+    clearPhase5Modes()
     setError(null)
     setRepoData(DEMO_REPO)
     setInputValue('')
@@ -223,11 +253,12 @@ export function App() {
       completed: demoGraph.scannedCount,
       total: demoGraph.scannedCount,
     })
-  }, [abortActiveScan])
+  }, [abortActiveScan, clearPhase5Modes])
 
   const handleSubmitRepo = useCallback(
     async (rawInput: string) => {
       abortActiveScan()
+      clearPhase5Modes()
       setLoading(true)
       setError(null)
       setHover(null)
@@ -255,18 +286,23 @@ export function App() {
         setLoading(false)
       }
     },
-    [token, abortActiveScan, runDependencyScan],
+    [token, abortActiveScan, clearPhase5Modes, runDependencyScan],
   )
 
-  const handleSelectBuilding = useCallback((building: BuildingNode | null) => {
-    if (!building) {
-      setSelectedId(null)
-      return
-    }
-    setAutoOrbit(false)
-    setSelectedId(building.id)
-    setFocusTarget({ kind: 'building', building, nonce: Date.now() })
-  }, [])
+  const handleSelectBuilding = useCallback(
+    (building: BuildingNode | null) => {
+      if (!building) {
+        setSelectedId(null)
+        clearPhase5Modes()
+        return
+      }
+      setAutoOrbit(false)
+      setSelectedId(building.id)
+      setTraceError(null)
+      setFocusTarget({ kind: 'building', building, nonce: Date.now() })
+    },
+    [clearPhase5Modes],
+  )
 
   const handleSelectPath = useCallback(
     (path: string) => {
@@ -274,16 +310,60 @@ export function App() {
       if (!target) return
       setAutoOrbit(false)
       setSelectedId(target.id)
+      setTraceError(null)
       setFocusTarget({ kind: 'building', building: target, nonce: Date.now() })
     },
     [layout.buildings],
   )
 
-  const handleSelectDistrict = useCallback((district: DistrictNode) => {
-    setAutoOrbit(false)
-    setSelectedId(null)
-    setFocusTarget({ kind: 'district', district, nonce: Date.now() })
-  }, [])
+  const handleSelectDistrict = useCallback(
+    (district: DistrictNode) => {
+      setAutoOrbit(false)
+      setSelectedId(null)
+      clearPhase5Modes()
+      setFocusTarget({ kind: 'district', district, nonce: Date.now() })
+    },
+    [clearPhase5Modes],
+  )
+
+  const handleToggleImpactSimulation = useCallback(
+    (path: string) => {
+      // Mutual exclusivity: clear any active shortest path
+      setShortestPath(null)
+      setTraceError(null)
+      setAutoOrbit(false)
+
+      setSimulationOrigin((prev) => {
+        if (prev === path) return null
+        const target = layout.buildings.find((b) => b.id === path)
+        if (target) {
+          setFocusTarget({ kind: 'building', building: target, nonce: Date.now() })
+        }
+        return path
+      })
+    },
+    [layout.buildings],
+  )
+
+  const handleTracePathTo = useCallback(
+    (targetPath: string) => {
+      if (!selectedId) return
+      // Mutual exclusivity: exit any active impact simulation
+      setSimulationOrigin(null)
+      setAutoOrbit(false)
+
+      const result = findShortestPath(selectedId, targetPath, graph)
+      if (!result) {
+        setShortestPath(null)
+        setTraceError('No direct or transitive import path found between these files.')
+        return
+      }
+
+      setTraceError(null)
+      setShortestPath(result)
+    },
+    [selectedId, graph],
+  )
 
   const handleFileAnalyzed = useCallback((analysis: ParsedFileAnalysis) => {
     setGraph((prev) => {
@@ -316,6 +396,7 @@ export function App() {
       if (e.key === 'Escape') {
         if (paletteOpen) setPaletteOpen(false)
         else if (insightsOpen) setInsightsOpen(false)
+        else if (simulationOrigin || shortestPath) clearPhase5Modes()
         else setSelectedId(null)
       } else if (e.key === 'r' || e.key === 'R') {
         handleResetCamera()
@@ -323,7 +404,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [paletteOpen, insightsOpen, handleResetCamera])
+  }, [paletteOpen, insightsOpen, simulationOrigin, shortestPath, clearPhase5Modes, handleResetCamera])
 
   const repoKey = `${repoData.meta.isDemo ? 'demo' : 'gh'}-${repoData.meta.fullName}-${repoData.meta.defaultBranch}`
   const scanPercent =
@@ -347,6 +428,8 @@ export function App() {
         showLabels={showLabels}
         hoveredId={hover?.building.id ?? null}
         selectedId={selectedId}
+        blastRadius={blastRadius}
+        shortestPath={shortestPath}
         arcViewMode={arcViewMode}
         autoOrbit={autoOrbit}
         focusTarget={focusTarget}
@@ -381,7 +464,7 @@ export function App() {
         }}
       />
 
-      {/* Contextual Error / Rate-limit Banner & Cap Notices */}
+      {/* Contextual Error / Cap / Simulation Banners */}
       <div className="pointer-events-none fixed inset-x-0 top-[116px] z-20 flex flex-col items-center gap-2 px-4 xl:top-[76px]">
         {error && (
           <div className="pointer-events-auto flex w-full max-w-[680px] items-start gap-2.5 rounded-xl border border-rose-400/35 bg-rose-950/85 px-3.5 py-2.5 text-xs text-rose-100 shadow-lg backdrop-blur-md">
@@ -419,7 +502,48 @@ export function App() {
           </div>
         )}
 
-        {!error && (repoData.wasCapped || repoData.isTruncatedByGitHub) && (
+        {/* Phase 5: Floating Blast Radius Simulation Banner */}
+        {!error && blastRadius && (
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-2xl glass-panel border-rose-400/40 px-4 py-2.5 text-xs shadow-xl">
+            <div className="flex items-center gap-2">
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-rose-500/20 text-rose-300">
+                <Zap className="h-3.5 w-3.5" />
+              </span>
+              <span className="text-slate-100">
+                Blast Radius for{' '}
+                <strong className="font-mono text-rose-300">
+                  {getBaseName(blastRadius.originPath)}
+                </strong>
+                :{' '}
+                <strong className="font-mono">{blastRadius.totalImpacted}</strong>{' '}
+                {blastRadius.totalImpacted === 1 ? 'file' : 'files'} impacted (
+                <span className="font-mono">{blastRadius.percentImpacted}%</span> of scanned repo)
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px]">
+              <span className="rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-rose-200">
+                Direct: {blastRadius.hop1}
+              </span>
+              <span className="rounded-full border border-orange-500/40 bg-orange-500/15 px-2 py-0.5 text-orange-200">
+                2nd Hop: {blastRadius.hop2}
+              </span>
+              <span className="rounded-full border border-yellow-500/40 bg-yellow-500/15 px-2 py-0.5 text-yellow-200">
+                3rd+ Hop: {blastRadius.hop3Plus}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSimulationOrigin(null)}
+              className="rounded-lg bg-rose-500 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-400"
+            >
+              Exit Simulation
+            </button>
+          </div>
+        )}
+
+        {!error && !blastRadius && (repoData.wasCapped || repoData.isTruncatedByGitHub) && (
           <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-950/75 px-3.5 py-1.5 text-[11px] text-amber-100 backdrop-blur-md">
             <Info className="h-3.5 w-3.5 shrink-0 text-amber-300" />
             <span>
@@ -441,6 +565,47 @@ export function App() {
         </div>
       )}
 
+      {/* Phase 5: Floating Shortest Path Breadcrumb Bar above bottom HUD */}
+      {shortestPath && (
+        <div
+          className={`pointer-events-auto fixed bottom-[68px] z-20 flex max-w-[calc(100vw-320px)] flex-wrap items-center gap-2 rounded-2xl glass-panel border-emerald-400/40 px-3.5 py-2 text-xs shadow-xl ${
+            selectedBuilding ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
+          }`}
+        >
+          <span className="flex items-center gap-1 font-semibold text-emerald-300">
+            <Route className="h-3.5 w-3.5" />
+            {shortestPath.direction === 'reverse' ? 'Reverse Chain' : 'Import Path'}
+          </span>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {shortestPath.path.map((nodePath, idx) => (
+              <span key={`${nodePath}-${idx}`} className="flex items-center gap-1">
+                {idx > 0 && <ArrowRight className="h-3 w-3 text-emerald-400/80" />}
+                <button
+                  type="button"
+                  onClick={() => handleSelectPath(nodePath)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/25 bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] text-emerald-100 transition hover:border-emerald-400/60 hover:bg-emerald-500/25"
+                  title={nodePath}
+                >
+                  <span className="flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500/30 text-[9px] font-bold">
+                    {idx + 1}
+                  </span>
+                  {getBaseName(nodePath)}
+                </button>
+              </span>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShortestPath(null)}
+            className="ml-1 rounded-lg border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[10.5px] font-medium text-slate-200 transition hover:bg-white/15"
+          >
+            Clear Path
+          </button>
+        </div>
+      )}
+
       {/* Bottom-left Dynamic Legend & Stats */}
       <Legend layout={layout} graph={graph} colorMode={colorMode} />
 
@@ -450,7 +615,6 @@ export function App() {
           selectedBuilding ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
         }`}
       >
-        {/* View Mode Switcher */}
         <div className="flex items-center rounded-xl glass-panel p-1 text-[11px] font-medium">
           <button
             type="button"
@@ -493,7 +657,6 @@ export function App() {
           </button>
         </div>
 
-        {/* Dependency Scan Pill / Button */}
         {scanProgress.status === 'scanning' ? (
           <div className="flex items-center gap-2 rounded-xl glass-panel px-3 py-2 text-[11px] text-sky-200">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
@@ -529,7 +692,6 @@ export function App() {
           </button>
         )}
 
-        {/* Focus Selected vs Show All Roads */}
         <div className="flex items-center rounded-xl glass-panel p-1 text-[11px] font-medium">
           <button
             type="button"
@@ -559,7 +721,6 @@ export function App() {
           </button>
         </div>
 
-        {/* Camera & Label Controls */}
         <div className="flex items-center gap-1 rounded-xl glass-panel p-1">
           <button
             type="button"
@@ -611,16 +772,29 @@ export function App() {
       {/* Right-side File Inspector Drawer */}
       <FileInspector
         building={selectedBuilding}
+        allFiles={repoData.files}
         repoMeta={repoData.meta}
         repoKey={repoKey}
         geminiKey={geminiKey}
         knownPaths={knownPaths}
         graph={graph}
-        onClose={() => setSelectedId(null)}
+        isSimulatingImpact={Boolean(selectedBuilding && simulationOrigin === selectedBuilding.id)}
+        isTracingPath={Boolean(shortestPath)}
+        traceError={traceError}
+        onClose={() => {
+          setSelectedId(null)
+          clearPhase5Modes()
+        }}
         onSelectPath={handleSelectPath}
         onFocusBuilding={(b) => {
           setAutoOrbit(false)
           setFocusTarget({ kind: 'building', building: b, nonce: Date.now() })
+        }}
+        onToggleImpactSimulation={handleToggleImpactSimulation}
+        onTracePathTo={handleTracePathTo}
+        onClearTracePath={() => {
+          setShortestPath(null)
+          setTraceError(null)
         }}
         onOpenSettings={() => setSettingsOpenSignal((n) => n + 1)}
         onFileAnalyzed={handleFileAnalyzed}

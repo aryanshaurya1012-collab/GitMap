@@ -3,9 +3,15 @@ import { useFrame } from '@react-three/fiber'
 import { QuadraticBezierLine } from '@react-three/drei'
 import * as THREE from 'three'
 import type { ArcViewMode, BuildingNode, DependencyGraph } from '../types/repo'
+import {
+  TRACE_PATH_COLOR,
+  getHopColor,
+} from '../lib/graphAnalysis'
+import type { BlastRadiusResult, ShortestPathResult } from '../lib/graphAnalysis'
 
-const PAD_HEIGHT = 0.22
-const ROOF_HEIGHT = 0.085
+const PAD_HEIGHT = 0.24
+const ROOF_HEIGHT = 0.09
+const CROWN_HEIGHT = 0.16
 const MAX_ALL_ROADS_EDGES = 260
 
 export const OUTGOING_COLOR = '#38bdf8' // cyan — files this building imports
@@ -18,11 +24,13 @@ interface ArcCurveData {
   end: [number, number, number]
   curve: THREE.QuadraticBezierCurve3
   color: string
-  direction: 'outgoing' | 'incoming'
+  lineWidth: number
+  endpointMode: 'end' | 'start' | 'none'
 }
 
 function getRoofAnchor(b: BuildingNode): [number, number, number] {
-  return [b.x, PAD_HEIGHT + b.height + ROOF_HEIGHT + 0.08, b.z]
+  const crownOffset = b.height >= 4.2 ? CROWN_HEIGHT : 0
+  return [b.x, PAD_HEIGHT + b.height + ROOF_HEIGHT + crownOffset + 0.08, b.z]
 }
 
 function buildArc(
@@ -30,7 +38,8 @@ function buildArc(
   from: BuildingNode,
   to: BuildingNode,
   color: string,
-  direction: 'outgoing' | 'incoming',
+  lineWidth: number,
+  endpointMode: 'end' | 'start' | 'none',
   extraLift = 0,
 ): ArcCurveData {
   const start = getRoofAnchor(from)
@@ -38,7 +47,8 @@ function buildArc(
   const dx = end[0] - start[0]
   const dz = end[2] - start[2]
   const horizDist = Math.hypot(dx, dz)
-  const peakY = Math.max(start[1], end[1]) + Math.min(18, Math.max(2.6, horizDist * 0.28)) + extraLift
+  const peakY =
+    Math.max(start[1], end[1]) + Math.min(20, Math.max(2.8, horizDist * 0.28)) + extraLift
   const mid: [number, number, number] = [(start[0] + end[0]) / 2, peakY, (start[2] + end[2]) / 2]
 
   const curve = new THREE.QuadraticBezierCurve3(
@@ -47,16 +57,12 @@ function buildArc(
     new THREE.Vector3(...end),
   )
 
-  return { key, start, mid, end, curve, color, direction }
+  return { key, start, mid, end, curve, color, lineWidth, endpointMode }
 }
 
-interface PulseParticlesProps {
-  arcs: ArcCurveData[]
-}
+const PARTICLE_GEOMETRY = new THREE.SphereGeometry(0.17, 10, 10)
 
-const PARTICLE_GEOMETRY = new THREE.SphereGeometry(0.16, 10, 10)
-
-function PulseParticles({ arcs }: PulseParticlesProps) {
+function PulseParticles({ arcs, speed = 0.55 }: { arcs: ArcCurveData[]; speed?: number }) {
   const meshRef = useRef<THREE.InstancedMesh | null>(null)
   const dummy = useMemo(() => new THREE.Object3D(), [])
   const tempPos = useMemo(() => new THREE.Vector3(), [])
@@ -69,12 +75,10 @@ function PulseParticles({ arcs }: PulseParticlesProps) {
     const elapsed = clock.getElapsedTime()
     for (let i = 0; i < arcs.length; i++) {
       const arc = arcs[i]
-      // Stagger each pulse nicely along its curve
-      const rawT = (elapsed * 0.55 + (i * 0.17)) % 1
+      const rawT = (elapsed * speed + i * 0.16) % 1
       arc.curve.getPoint(rawT, tempPos)
 
-      // Smooth fade-in/out scale at endpoints
-      const scale = 0.6 + Math.sin(rawT * Math.PI) * 0.75
+      const scale = 0.65 + Math.sin(rawT * Math.PI) * 0.78
       dummy.position.copy(tempPos)
       dummy.scale.setScalar(scale)
       dummy.updateMatrix()
@@ -109,6 +113,8 @@ interface DependencyArcsProps {
   arcViewMode: ArcViewMode
   webColor: string
   webOpacity: number
+  blastRadius: BlastRadiusResult | null
+  shortestPath: ShortestPathResult | null
 }
 
 export function DependencyArcs({
@@ -118,6 +124,8 @@ export function DependencyArcs({
   arcViewMode,
   webColor,
   webOpacity,
+  blastRadius,
+  shortestPath,
 }: DependencyArcsProps) {
   const buildingMap = useMemo(() => {
     const map = new Map<string, BuildingNode>()
@@ -127,22 +135,66 @@ export function DependencyArcs({
     return map
   }, [buildings])
 
-  // City-wide low-opacity road web (only computed in "all" mode)
+  // City-wide low-opacity road web (hidden during simulation / path trace for clarity)
   const cityWebArcs = useMemo(() => {
-    if (arcViewMode !== 'all') return []
+    if (arcViewMode !== 'all' || blastRadius || shortestPath) return []
     const arcs: ArcCurveData[] = []
     for (const edge of graph.edges) {
       if (arcs.length >= MAX_ALL_ROADS_EDGES) break
       const from = buildingMap.get(edge.from)
       const to = buildingMap.get(edge.to)
       if (!from || !to || from.id === to.id) continue
-      arcs.push(buildArc(`web-${edge.from}->${edge.to}`, from, to, '#38bdf8', 'outgoing'))
+      arcs.push(buildArc(`web-${edge.from}->${edge.to}`, from, to, webColor, 0.95, 'none'))
     }
     return arcs
-  }, [arcViewMode, graph.edges, buildingMap])
+  }, [arcViewMode, graph.edges, buildingMap, webColor, blastRadius, shortestPath])
 
-  // Focused selected-building arcs (outgoing cyan + incoming amber blast radius)
-  const selectedArcs = useMemo(() => {
+  // Primary active arcs depending on mode: Simulate Impact > Trace Path > Focus Selected
+  const activeArcs = useMemo(() => {
+    if (blastRadius) {
+      const arcs: ArcCurveData[] = []
+      blastRadius.cascadeEdges.forEach((edge, idx) => {
+        const from = buildingMap.get(edge.from)
+        const to = buildingMap.get(edge.to)
+        if (!from || !to || from.id === to.id) return
+        const color = getHopColor(edge.hop)
+        const width = edge.hop === 1 ? 2.8 : edge.hop === 2 ? 2.3 : 1.9
+        arcs.push(
+          buildArc(
+            `blast-${edge.from}->${edge.to}`,
+            from,
+            to,
+            color,
+            width,
+            'end',
+            (idx % 3) * 0.4 + edge.hop * 0.35,
+          ),
+        )
+      })
+      return arcs
+    }
+
+    if (shortestPath && shortestPath.path.length >= 2) {
+      const arcs: ArcCurveData[] = []
+      for (let i = 0; i < shortestPath.path.length - 1; i++) {
+        const from = buildingMap.get(shortestPath.path[i])
+        const to = buildingMap.get(shortestPath.path[i + 1])
+        if (!from || !to) continue
+        arcs.push(
+          buildArc(
+            `trace-${i}-${from.id}->${to.id}`,
+            from,
+            to,
+            TRACE_PATH_COLOR,
+            3.2,
+            'end',
+            0.9,
+          ),
+        )
+      }
+      return arcs
+    }
+
     if (!selectedId) return []
     const selected = buildingMap.get(selectedId)
     if (!selected) return []
@@ -160,7 +212,8 @@ export function DependencyArcs({
           selected,
           target,
           OUTGOING_COLOR,
-          'outgoing',
+          2.2,
+          'end',
           (idx % 3) * 0.45,
         ),
       )
@@ -169,7 +222,6 @@ export function DependencyArcs({
     incoming.forEach((sourceId, idx) => {
       const source = buildingMap.get(sourceId)
       if (!source || source.id === selected.id) return
-      // Slightly higher lift when bidirectional so both arcs read clearly side-by-side
       const isMutual = outgoing.includes(sourceId)
       arcs.push(
         buildArc(
@@ -177,14 +229,15 @@ export function DependencyArcs({
           source,
           selected,
           INCOMING_COLOR,
-          'incoming',
+          2.6,
+          'start',
           (isMutual ? 1.8 : 0.4) + (idx % 3) * 0.45,
         ),
       )
     })
 
     return arcs
-  }, [selectedId, graph.imports, graph.importedBy, buildingMap])
+  }, [blastRadius, shortestPath, selectedId, graph.imports, graph.importedBy, buildingMap])
 
   return (
     <group>
@@ -204,33 +257,34 @@ export function DependencyArcs({
         />
       ))}
 
-      {/* Bright glowing selected arcs */}
-      {selectedArcs.map((arc) => (
+      {/* Active arcs (Simulation cascade, Shortest Path emerald, or Focus Selected) */}
+      {activeArcs.map((arc) => (
         <group key={arc.key}>
           <QuadraticBezierLine
             start={arc.start}
             mid={arc.mid}
             end={arc.end}
             color={arc.color}
-            lineWidth={arc.direction === 'incoming' ? 2.6 : 2.2}
+            lineWidth={arc.lineWidth}
             transparent
-            opacity={0.92}
+            opacity={0.94}
             toneMapped={false}
             raycast={() => null}
           />
-          {/* Endpoint beacon dot */}
-          <mesh
-            position={arc.direction === 'outgoing' ? arc.end : arc.start}
-            raycast={() => null}
-          >
-            <sphereGeometry args={[0.2, 12, 12]} />
-            <meshBasicMaterial color={arc.color} toneMapped={false} />
-          </mesh>
+          {arc.endpointMode !== 'none' && (
+            <mesh
+              position={arc.endpointMode === 'end' ? arc.end : arc.start}
+              raycast={() => null}
+            >
+              <sphereGeometry args={[shortestPath ? 0.24 : 0.2, 12, 12]} />
+              <meshBasicMaterial color={arc.color} toneMapped={false} />
+            </mesh>
+          )}
         </group>
       ))}
 
       {/* Traveling animated pulse beads along active arcs */}
-      <PulseParticles arcs={selectedArcs} />
+      <PulseParticles arcs={activeArcs} speed={blastRadius ? 0.7 : shortestPath ? 0.85 : 0.55} />
     </group>
   )
 }
