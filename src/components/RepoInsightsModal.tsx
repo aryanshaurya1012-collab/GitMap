@@ -1,11 +1,27 @@
-import { ArrowUpRight, Flame, FolderKanban, Network, Sparkles, X } from 'lucide-react'
-import type { RepoInsightReport, RepoMeta, RiskLevel } from '../types/repo'
+import {
+  ArrowUpRight,
+  Flame,
+  FolderKanban,
+  GitCommitHorizontal,
+  Network,
+  Sparkles,
+  Users,
+  X,
+} from 'lucide-react'
+import type {
+  RepoActivityData,
+  RepoInsightReport,
+  RepoMeta,
+  RiskLevel,
+} from '../types/repo'
 import { formatBytes } from '../lib/format'
+import { formatRelativeDate } from '../lib/gitActivity'
 
 interface RepoInsightsModalProps {
   open: boolean
   repoMeta: RepoMeta
   report: RepoInsightReport
+  activity: RepoActivityData | null
   onClose: () => void
   onSelectFile: (path: string) => void
 }
@@ -20,6 +36,7 @@ export function RepoInsightsModal({
   open,
   repoMeta,
   report,
+  activity,
   onClose,
   onSelectFile,
 }: RepoInsightsModalProps) {
@@ -203,6 +220,59 @@ export function RepoInsightsModal({
                 ))}
               </div>
             </div>
+
+            {/* Recent Commit Activity & Active Contributors */}
+            {activity && activity.commits.length > 0 && (
+              <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
+                    <GitCommitHorizontal className="h-3.5 w-3.5" />
+                    Recent Activity
+                  </h3>
+                  {activity.note && (
+                    <span className="text-[10px] text-amber-300/90">{activity.note}</span>
+                  )}
+                </div>
+
+                {activity.topContributors.length > 0 && (
+                  <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-400">
+                      <Users className="h-3 w-3" />
+                      Active
+                    </span>
+                    {activity.topContributors.map((c) => (
+                      <span
+                        key={c.name}
+                        className="rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-200"
+                      >
+                        {c.name} <span className="font-mono opacity-75">({c.commits})</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1.5">
+                  {activity.commits.slice(0, 5).map((commit) => (
+                    <div
+                      key={`${commit.sha}-${commit.date}`}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium text-slate-200" title={commit.message}>
+                          {commit.message}
+                        </p>
+                        <p className="mt-0.5 text-[10.5px] text-slate-400">
+                          {commit.author} · <span className="font-mono">{commit.sha}</span>
+                        </p>
+                      </div>
+                      <span className="shrink-0 font-mono text-[10.5px] text-emerald-300">
+                        {formatRelativeDate(commit.date)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

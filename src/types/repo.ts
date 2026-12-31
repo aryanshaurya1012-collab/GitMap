@@ -148,7 +148,7 @@ export interface ScanProgress {
 
 export type ArcViewMode = 'focus' | 'all'
 
-export type CityColorMode = 'language' | 'risk' | 'districts'
+export type CityColorMode = 'language' | 'risk' | 'districts' | 'activity'
 
 export type RiskLevel = 'Low' | 'Medium' | 'High'
 
@@ -187,4 +187,45 @@ export interface RepoInsightReport {
   totalEdges: number
   scannedCount: number
   mostImported: RankedRiskFile | null
+}
+
+export interface TourStop {
+  id: string
+  badge: string
+  title: string
+  targetPath: string | null
+  description: string
+  metricLabel: string
+  highlightBlastRadius?: boolean
+}
+
+export interface CommitSummary {
+  sha: string
+  message: string
+  author: string
+  date: string
+  url?: string
+  files: string[]
+}
+
+export interface FileActivityStats {
+  touchCount: number
+  latestDate: string
+  commits: CommitSummary[]
+}
+
+export interface ContributorStat {
+  name: string
+  commits: number
+}
+
+export interface RepoActivityData {
+  commits: CommitSummary[]
+  fileActivity: Record<string, FileActivityStats>
+  topContributors: ContributorStat[]
+  maxTouchCount: number
+  detailedCommitsFetched: number
+  rateLimited: boolean
+  isMock: boolean
+  note?: string
 }

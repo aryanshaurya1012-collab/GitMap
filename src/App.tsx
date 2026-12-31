@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Activity,
   AlertTriangle,
   ArrowRight,
   Camera,
@@ -45,6 +46,12 @@ import {
   findShortestPath,
 } from './lib/graphAnalysis'
 import type { ShortestPathResult } from './lib/graphAnalysis'
+import { generateRepoTour } from './lib/repoTour'
+import {
+  fetchRepoActivity,
+  getCachedRepoActivity,
+  getDemoActivityData,
+} from './lib/gitActivity'
 import { THEMES, getSavedTheme, saveTheme } from './lib/themes'
 import type {
   ArcViewMode,
@@ -54,6 +61,7 @@ import type {
   DistrictNode,
   HoverInfo,
   ParsedFileAnalysis,
+  RepoActivityData,
   RepoData,
   ScanProgress,
   ThemeId,
@@ -66,6 +74,7 @@ import { FileInspector } from './components/FileInspector'
 import { HoverTooltip } from './components/HoverTooltip'
 import { CommandPalette } from './components/CommandPalette'
 import { RepoInsightsModal } from './components/RepoInsightsModal'
+import { TourOverlay } from './components/TourOverlay'
 
 interface BannerError {
   message: string
@@ -105,6 +114,14 @@ export function App() {
   const [shortestPath, setShortestPath] = useState<ShortestPathResult | null>(null)
   const [traceError, setTraceError] = useState<string | null>(null)
 
+  // Phase 6: Guided Tour & Commit Activity
+  const [tourActive, setTourActive] = useState(false)
+  const [tourIndex, setTourIndex] = useState(0)
+  const [tourAutoPlay, setTourAutoPlay] = useState(false)
+  const [activity, setActivity] = useState<RepoActivityData | null>(() => getDemoActivityData())
+  const [activityLoading, setActivityLoading] = useState(false)
+  const activityAbortRef = useRef<AbortController | null>(null)
+
   const activeTheme = THEMES[themeId]
 
   useEffect(() => {
@@ -124,6 +141,11 @@ export function App() {
 
   const layout = useMemo(() => buildCityLayout(repoData.files), [repoData.files])
   const knownPaths = useMemo(() => new Set(repoData.files.map((f) => f.path)), [repoData.files])
+
+  const tourStops = useMemo(
+    () => generateRepoTour(repoData.files, layout.districts, graph),
+    [repoData.files, layout.districts, graph],
+  )
 
   const blastRadius = useMemo(
     () => (simulationOrigin ? computeBlastRadius(simulationOrigin, graph) : null),
@@ -151,12 +173,101 @@ export function App() {
     setTraceError(null)
   }, [])
 
+  const exitTour = useCallback(() => {
+    setTourActive(false)
+    setTourAutoPlay(false)
+    setSimulationOrigin(null)
+  }, [])
+
+  const applyTourStop = useCallback(
+    (index: number) => {
+      const stop = tourStops[index]
+      if (!stop) return
+      setTourIndex(index)
+      setShortestPath(null)
+      setTraceError(null)
+      setAutoOrbit(false)
+
+      if (!stop.targetPath) {
+        setSelectedId(null)
+        setSimulationOrigin(null)
+        setFocusTarget(null)
+        setResetNonce((n) => n + 1)
+        return
+      }
+
+      const target = layout.buildings.find((b) => b.id === stop.targetPath)
+      if (!target) return
+      setSelectedId(target.id)
+      setSimulationOrigin(stop.highlightBlastRadius ? target.id : null)
+      setFocusTarget({ kind: 'building', building: target, nonce: Date.now() })
+    },
+    [tourStops, layout.buildings],
+  )
+
+  const handleStartTour = useCallback(() => {
+    if (tourActive) {
+      exitTour()
+      return
+    }
+    setPaletteOpen(false)
+    setInsightsOpen(false)
+    setTourActive(true)
+    setTourAutoPlay(false)
+    applyTourStop(0)
+  }, [tourActive, exitTour, applyTourStop])
+
+  const handleTourPrev = useCallback(() => {
+    applyTourStop(Math.max(0, tourIndex - 1))
+  }, [applyTourStop, tourIndex])
+
+  const handleTourNext = useCallback(() => {
+    const next = tourIndex >= tourStops.length - 1 ? 0 : tourIndex + 1
+    applyTourStop(next)
+  }, [applyTourStop, tourIndex, tourStops.length])
+
   const abortActiveScan = useCallback(() => {
     if (scanAbortRef.current) {
       scanAbortRef.current.abort()
       scanAbortRef.current = null
     }
   }, [])
+
+  const loadActivityForRepo = useCallback(
+    async (data: RepoData, force = false) => {
+      if (data.meta.isDemo) {
+        setActivity(getDemoActivityData())
+        return
+      }
+      if (!force) {
+        const cached = getCachedRepoActivity(data.meta)
+        if (cached) {
+          setActivity(cached)
+          return
+        }
+      }
+
+      if (activityAbortRef.current) {
+        activityAbortRef.current.abort()
+      }
+      const controller = new AbortController()
+      activityAbortRef.current = controller
+      setActivityLoading(true)
+
+      try {
+        const result = await fetchRepoActivity(data.meta, token, controller.signal)
+        if (!controller.signal.aborted) {
+          setActivity(result)
+        }
+      } finally {
+        if (activityAbortRef.current === controller) {
+          activityAbortRef.current = null
+          setActivityLoading(false)
+        }
+      }
+    },
+    [token],
+  )
 
   const runDependencyScan = useCallback(
     async (data: RepoData) => {
@@ -220,7 +331,10 @@ export function App() {
   )
 
   useEffect(() => {
-    return () => abortActiveScan()
+    return () => {
+      abortActiveScan()
+      activityAbortRef.current?.abort()
+    }
   }, [abortActiveScan])
 
   const handleSaveToken = useCallback((nextToken: string) => {
@@ -237,7 +351,9 @@ export function App() {
 
   const handleLoadDemo = useCallback(() => {
     abortActiveScan()
+    activityAbortRef.current?.abort()
     clearPhase5Modes()
+    exitTour()
     setError(null)
     setRepoData(DEMO_REPO)
     setInputValue('')
@@ -245,6 +361,7 @@ export function App() {
     setHover(null)
     setFocusTarget(null)
     setResetNonce((n) => n + 1)
+    setActivity(getDemoActivityData())
 
     const demoGraph = buildDemoDependencyGraph(DEMO_REPO.files)
     setGraph(demoGraph)
@@ -253,12 +370,14 @@ export function App() {
       completed: demoGraph.scannedCount,
       total: demoGraph.scannedCount,
     })
-  }, [abortActiveScan, clearPhase5Modes])
+  }, [abortActiveScan, clearPhase5Modes, exitTour])
 
   const handleSubmitRepo = useCallback(
     async (rawInput: string) => {
       abortActiveScan()
+      activityAbortRef.current?.abort()
       clearPhase5Modes()
+      exitTour()
       setLoading(true)
       setError(null)
       setHover(null)
@@ -269,8 +388,13 @@ export function App() {
         setInputValue(fetched.meta.fullName)
         setSelectedId(null)
         setFocusTarget(null)
+        setActivity(getCachedRepoActivity(fetched.meta))
         setResetNonce((n) => n + 1)
         void runDependencyScan(fetched)
+        // Fetch commit activity immediately if user has a token or is in Activity mode
+        if (token.trim() || colorMode === 'activity') {
+          void loadActivityForRepo(fetched)
+        }
       } catch (err) {
         if (err instanceof GitHubError) {
           setError({ message: err.message, isRateLimit: err.isRateLimit })
@@ -286,7 +410,17 @@ export function App() {
         setLoading(false)
       }
     },
-    [token, abortActiveScan, clearPhase5Modes, runDependencyScan],
+    [token, colorMode, abortActiveScan, clearPhase5Modes, exitTour, runDependencyScan, loadActivityForRepo],
+  )
+
+  const handleSelectColorMode = useCallback(
+    (nextMode: CityColorMode) => {
+      setColorMode(nextMode)
+      if (nextMode === 'activity' && !repoData.meta.isDemo && !activity) {
+        void loadActivityForRepo(repoData)
+      }
+    },
+    [repoData, activity, loadActivityForRepo],
   )
 
   const handleSelectBuilding = useCallback(
@@ -297,6 +431,8 @@ export function App() {
         return
       }
       setAutoOrbit(false)
+      setTourActive(false)
+      setTourAutoPlay(false)
       setSelectedId(building.id)
       setTraceError(null)
       setFocusTarget({ kind: 'building', building, nonce: Date.now() })
@@ -309,6 +445,8 @@ export function App() {
       const target = layout.buildings.find((b) => b.id === path)
       if (!target) return
       setAutoOrbit(false)
+      setTourActive(false)
+      setTourAutoPlay(false)
       setSelectedId(target.id)
       setTraceError(null)
       setFocusTarget({ kind: 'building', building: target, nonce: Date.now() })
@@ -319,6 +457,8 @@ export function App() {
   const handleSelectDistrict = useCallback(
     (district: DistrictNode) => {
       setAutoOrbit(false)
+      setTourActive(false)
+      setTourAutoPlay(false)
       setSelectedId(null)
       clearPhase5Modes()
       setFocusTarget({ kind: 'district', district, nonce: Date.now() })
@@ -328,7 +468,6 @@ export function App() {
 
   const handleToggleImpactSimulation = useCallback(
     (path: string) => {
-      // Mutual exclusivity: clear any active shortest path
       setShortestPath(null)
       setTraceError(null)
       setAutoOrbit(false)
@@ -348,7 +487,6 @@ export function App() {
   const handleTracePathTo = useCallback(
     (targetPath: string) => {
       if (!selectedId) return
-      // Mutual exclusivity: exit any active impact simulation
       setSimulationOrigin(null)
       setAutoOrbit(false)
 
@@ -393,9 +531,23 @@ export function App() {
       const target = e.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
 
+      if (tourActive && !paletteOpen && !insightsOpen) {
+        if (e.key === 'ArrowRight') {
+          e.preventDefault()
+          handleTourNext()
+          return
+        }
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault()
+          handleTourPrev()
+          return
+        }
+      }
+
       if (e.key === 'Escape') {
         if (paletteOpen) setPaletteOpen(false)
         else if (insightsOpen) setInsightsOpen(false)
+        else if (tourActive) exitTour()
         else if (simulationOrigin || shortestPath) clearPhase5Modes()
         else setSelectedId(null)
       } else if (e.key === 'r' || e.key === 'R') {
@@ -404,13 +556,26 @@ export function App() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [paletteOpen, insightsOpen, simulationOrigin, shortestPath, clearPhase5Modes, handleResetCamera])
+  }, [
+    paletteOpen,
+    insightsOpen,
+    tourActive,
+    simulationOrigin,
+    shortestPath,
+    exitTour,
+    handleTourNext,
+    handleTourPrev,
+    clearPhase5Modes,
+    handleResetCamera,
+  ])
 
   const repoKey = `${repoData.meta.isDemo ? 'demo' : 'gh'}-${repoData.meta.fullName}-${repoData.meta.defaultBranch}`
   const scanPercent =
     scanProgress.total > 0
       ? Math.min(100, Math.round((scanProgress.completed / scanProgress.total) * 100))
       : 0
+
+  const showInspector = Boolean(selectedBuilding) && !tourActive
 
   return (
     <div
@@ -421,6 +586,7 @@ export function App() {
       <CityScene
         layout={layout}
         graph={graph}
+        activity={activity}
         repoKey={repoKey}
         repoSlug={repoData.meta.fullName}
         theme={activeTheme}
@@ -448,6 +614,7 @@ export function App() {
         geminiKey={geminiKey}
         themeId={themeId}
         settingsOpenSignal={settingsOpenSignal}
+        tourActive={tourActive}
         onInputChange={setInputValue}
         onSubmitRepo={handleSubmitRepo}
         onSelectDemo={handleLoadDemo}
@@ -461,7 +628,11 @@ export function App() {
         onOpenInsights={() => {
           setPaletteOpen(false)
           setInsightsOpen(true)
+          if (!repoData.meta.isDemo && !activity) {
+            void loadActivityForRepo(repoData)
+          }
         }}
+        onStartTour={handleStartTour}
       />
 
       {/* Contextual Error / Cap / Simulation Banners */}
@@ -503,7 +674,7 @@ export function App() {
         )}
 
         {/* Phase 5: Floating Blast Radius Simulation Banner */}
-        {!error && blastRadius && (
+        {!error && !tourActive && blastRadius && (
           <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-2xl glass-panel border-rose-400/40 px-4 py-2.5 text-xs shadow-xl">
             <div className="flex items-center gap-2">
               <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-rose-500/20 text-rose-300">
@@ -543,7 +714,7 @@ export function App() {
           </div>
         )}
 
-        {!error && !blastRadius && (repoData.wasCapped || repoData.isTruncatedByGitHub) && (
+        {!error && !blastRadius && !tourActive && (repoData.wasCapped || repoData.isTruncatedByGitHub) && (
           <div className="pointer-events-auto flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-950/75 px-3.5 py-1.5 text-[11px] text-amber-100 backdrop-blur-md">
             <Info className="h-3.5 w-3.5 shrink-0 text-amber-300" />
             <span>
@@ -551,6 +722,13 @@ export function App() {
                 ? `Showing top ${repoData.capLimit} largest source files out of ${repoData.totalSourceFiles.toLocaleString()} for smooth 3D rendering.`
                 : 'GitHub truncated this very large repository tree; displaying available files.'}
             </span>
+          </div>
+        )}
+
+        {!error && activityLoading && (
+          <div className="pointer-events-auto flex items-center gap-2 rounded-full glass-panel px-3 py-1 text-[11px] text-emerald-200">
+            <Loader2 className="h-3 w-3 animate-spin text-emerald-400" />
+            Loading recent Git commit activity…
           </div>
         )}
       </div>
@@ -565,11 +743,24 @@ export function App() {
         </div>
       )}
 
-      {/* Phase 5: Floating Shortest Path Breadcrumb Bar above bottom HUD */}
-      {shortestPath && (
+      {/* Phase 6: Guided Tour Overlay Card */}
+      {tourActive && (
+        <TourOverlay
+          stops={tourStops}
+          currentIndex={tourIndex}
+          autoPlay={tourAutoPlay}
+          onPrev={handleTourPrev}
+          onNext={handleTourNext}
+          onToggleAutoPlay={() => setTourAutoPlay((prev) => !prev)}
+          onExit={exitTour}
+        />
+      )}
+
+      {/* Phase 5: Floating Shortest Path Breadcrumb Bar */}
+      {shortestPath && !tourActive && (
         <div
           className={`pointer-events-auto fixed bottom-[68px] z-20 flex max-w-[calc(100vw-320px)] flex-wrap items-center gap-2 rounded-2xl glass-panel border-emerald-400/40 px-3.5 py-2 text-xs shadow-xl ${
-            selectedBuilding ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
+            showInspector ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
           }`}
         >
           <span className="flex items-center gap-1 font-semibold text-emerald-300">
@@ -607,19 +798,19 @@ export function App() {
       )}
 
       {/* Bottom-left Dynamic Legend & Stats */}
-      <Legend layout={layout} graph={graph} colorMode={colorMode} />
+      <Legend layout={layout} graph={graph} activity={activity} colorMode={colorMode} />
 
       {/* Bottom HUD Controls */}
       <div
         className={`pointer-events-auto fixed bottom-4 z-20 flex max-w-[calc(100vw-320px)] flex-wrap items-center justify-end gap-2 transition-all ${
-          selectedBuilding ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
+          showInspector ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
         }`}
       >
         <div className="flex items-center rounded-xl glass-panel p-1 text-[11px] font-medium">
           <button
             type="button"
-            onClick={() => setColorMode('language')}
-            className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+            onClick={() => handleSelectColorMode('language')}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 transition ${
               colorMode === 'language'
                 ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40'
                 : 'text-slate-400 hover:text-slate-200'
@@ -631,8 +822,8 @@ export function App() {
           </button>
           <button
             type="button"
-            onClick={() => setColorMode('risk')}
-            className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+            onClick={() => handleSelectColorMode('risk')}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 transition ${
               colorMode === 'risk'
                 ? 'bg-rose-500/20 text-rose-200 ring-1 ring-rose-400/40'
                 : 'text-slate-400 hover:text-slate-200'
@@ -644,8 +835,8 @@ export function App() {
           </button>
           <button
             type="button"
-            onClick={() => setColorMode('districts')}
-            className={`flex items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+            onClick={() => handleSelectColorMode('districts')}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 transition ${
               colorMode === 'districts'
                 ? 'bg-indigo-500/25 text-indigo-200 ring-1 ring-indigo-400/40'
                 : 'text-slate-400 hover:text-slate-200'
@@ -654,6 +845,19 @@ export function App() {
           >
             <Layers className="h-3 w-3" />
             Districts
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSelectColorMode('activity')}
+            className={`flex items-center gap-1 rounded-lg px-2 py-1 transition ${
+              colorMode === 'activity'
+                ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+            title="Highlight recently modified files from Git commit activity"
+          >
+            <Activity className="h-3 w-3" />
+            Activity
           </button>
         </div>
 
@@ -769,15 +973,16 @@ export function App() {
         </div>
       </div>
 
-      {/* Right-side File Inspector Drawer */}
+      {/* Right-side File Inspector Drawer (hidden while Tour is active so focus stays on 3D city) */}
       <FileInspector
-        building={selectedBuilding}
+        building={showInspector ? selectedBuilding : null}
         allFiles={repoData.files}
         repoMeta={repoData.meta}
         repoKey={repoKey}
         geminiKey={geminiKey}
         knownPaths={knownPaths}
         graph={graph}
+        activity={activity}
         isSimulatingImpact={Boolean(selectedBuilding && simulationOrigin === selectedBuilding.id)}
         isTracingPath={Boolean(shortestPath)}
         traceError={traceError}
@@ -816,6 +1021,7 @@ export function App() {
         open={insightsOpen}
         repoMeta={repoData.meta}
         report={repoReport}
+        activity={activity}
         onClose={() => setInsightsOpen(false)}
         onSelectFile={handleSelectPath}
       />

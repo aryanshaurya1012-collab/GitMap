@@ -1,6 +1,6 @@
-import { Building2, FileCode2, Flame, FolderKanban, Maximize2 } from 'lucide-react'
+import { Activity, Building2, FileCode2, Flame, FolderKanban, Maximize2 } from 'lucide-react'
 import { useMemo } from 'react'
-import type { CityColorMode, CityLayout, DependencyGraph } from '../types/repo'
+import type { CityColorMode, CityLayout, DependencyGraph, RepoActivityData } from '../types/repo'
 import { formatBytes } from '../lib/format'
 import {
   buildDistrictColorMap,
@@ -11,10 +11,11 @@ import {
 interface LegendProps {
   layout: CityLayout
   graph: DependencyGraph
+  activity: RepoActivityData | null
   colorMode: CityColorMode
 }
 
-export function Legend({ layout, graph, colorMode }: LegendProps) {
+export function Legend({ layout, graph, activity, colorMode }: LegendProps) {
   const { stats, districts, buildings } = layout
 
   // Authentic GitHub Linguist breakdown: only languages present in this repo, sorted by count
@@ -173,6 +174,42 @@ export function Legend({ layout, graph, colorMode }: LegendProps) {
               </div>
             )
           })}
+        </div>
+      )}
+
+      {colorMode === 'activity' && (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-slate-400">
+            <span className="flex items-center gap-1 text-emerald-300">
+              <Activity className="h-3 w-3" />
+              Commit Activity
+            </span>
+            <span className="font-mono text-slate-500">
+              {activity?.detailedCommitsFetched ?? 0} commits
+            </span>
+          </div>
+          <div
+            className="h-2.5 w-full rounded-full"
+            style={{
+              background: 'linear-gradient(90deg, #334155 0%, #059669 45%, #34d399 100%)',
+            }}
+          />
+          <div className="flex items-center justify-between text-[10px] text-slate-400">
+            <span>Stable</span>
+            <span>Recent</span>
+            <span className="text-emerald-300">Hot / Churn</span>
+          </div>
+          <div className="flex items-center justify-between rounded-lg bg-white/[0.03] px-2.5 py-1.5 text-[10.5px]">
+            <span className="font-mono text-emerald-300">
+              {Object.keys(activity?.fileActivity ?? {}).length} active files
+            </span>
+            <span className="text-slate-500">
+              {activity?.isMock ? 'demo log' : `${activity?.commits.length ?? 0} recent`}
+            </span>
+          </div>
+          {activity?.note && (
+            <div className="text-[10px] text-amber-300/90">{activity.note}</div>
+          )}
         </div>
       )}
 

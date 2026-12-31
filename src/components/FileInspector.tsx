@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Flame,
   Folder,
+  GitCommitHorizontal,
   HardDrive,
   Layers,
   Lightbulb,
@@ -28,11 +29,13 @@ import type {
   ExportKind,
   GeminiExplanation,
   ParsedFileAnalysis,
+  RepoActivityData,
   RepoFile,
   RepoMeta,
   RiskLevel,
 } from '../types/repo'
 import { formatBytes } from '../lib/format'
+import { formatRelativeDate } from '../lib/gitActivity'
 import { fetchFileContent, getCachedFileContent } from '../lib/fileContent'
 import { parseFileContent } from '../lib/importParser'
 import {
@@ -49,6 +52,7 @@ interface FileInspectorProps {
   geminiKey: string
   knownPaths: Set<string>
   graph: DependencyGraph
+  activity: RepoActivityData | null
   isSimulatingImpact: boolean
   isTracingPath: boolean
   traceError: string | null
@@ -271,6 +275,7 @@ export function FileInspector({
   geminiKey,
   knownPaths,
   graph,
+  activity,
   isSimulatingImpact,
   isTracingPath,
   traceError,
@@ -756,6 +761,34 @@ export function FileInspector({
                 </div>
               )}
             </div>
+
+            {/* Recent Git Commit Activity */}
+            {activity?.fileActivity[file.path]?.commits.length ? (
+              <div>
+                <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                  <GitCommitHorizontal className="h-3.5 w-3.5" />
+                  Recent Activity ({activity.fileActivity[file.path].touchCount})
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {activity.fileActivity[file.path].commits.slice(0, 4).map((commit) => (
+                    <div
+                      key={`${commit.sha}-${commit.date}`}
+                      className="rounded-lg border border-emerald-400/20 bg-emerald-500/[0.06] px-2.5 py-2 text-[11px]"
+                    >
+                      <p className="truncate font-medium text-slate-200" title={commit.message}>
+                        {commit.message}
+                      </p>
+                      <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                        <span className="truncate">{commit.author}</span>
+                        <span className="shrink-0 font-mono text-emerald-300/90">
+                          {formatRelativeDate(commit.date)}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             {/* Actions */}
             <div className="flex flex-col gap-2 pt-1">

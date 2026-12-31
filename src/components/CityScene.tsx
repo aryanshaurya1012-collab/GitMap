@@ -12,6 +12,7 @@ import type {
   DependencyGraph,
   DistrictNode,
   HoverInfo,
+  RepoActivityData,
 } from '../types/repo'
 import { LANGUAGE_PALETTE } from '../lib/format'
 import type { StudioTheme } from '../lib/themes'
@@ -1210,6 +1211,7 @@ function SnapshotExporter({
 interface CitySceneProps {
   layout: CityLayout
   graph: DependencyGraph
+  activity: RepoActivityData | null
   repoKey: string
   repoSlug: string
   theme: StudioTheme
@@ -1231,6 +1233,7 @@ interface CitySceneProps {
 export function CityScene({
   layout,
   graph,
+  activity,
   repoKey,
   repoSlug,
   theme,
@@ -1294,6 +1297,31 @@ export function CityScene({
       return map
     }
 
+    if (colorMode === 'activity') {
+      const mutedSlate = theme.isLight ? '#cbd5e1' : '#334155'
+      const maxTouch = Math.max(1, activity?.maxTouchCount ?? 1)
+      let newestTs = 0
+      for (const c of activity?.commits ?? []) {
+        const ts = Date.parse(c.date)
+        if (!Number.isNaN(ts) && ts > newestTs) newestTs = ts
+      }
+
+      for (const b of layout.buildings) {
+        const stats = activity?.fileActivity[b.id]
+        if (!stats || stats.touchCount === 0) {
+          map.set(b.id, mutedSlate)
+          continue
+        }
+        const ageDays = newestTs > 0 ? Math.max(0, (newestTs - Date.parse(stats.latestDate)) / 86_400_000) : 0
+        const recencyBoost = Math.max(0, 1 - ageDays / 30)
+        const touchNorm = stats.touchCount / maxTouch
+        const intensity = Math.min(1, touchNorm * 0.65 + recencyBoost * 0.35)
+        const color = intensity > 0.7 ? '#34d399' : intensity > 0.4 ? '#10b981' : '#059669'
+        map.set(b.id, color)
+      }
+      return map
+    }
+
     let minScore = Infinity
     let maxScore = -Infinity
     const scores: Array<[string, number]> = []
@@ -1311,7 +1339,7 @@ export function CityScene({
       map.set(id, riskScoreToColor((score - minScore) / span))
     }
     return map
-  }, [blastRadius, shortestPath, colorMode, layout.buildings, districtColorMap, graph.importedBy])
+  }, [blastRadius, shortestPath, colorMode, layout.buildings, districtColorMap, graph.importedBy, activity, theme.isLight])
 
   const initialPos = useMemo(() => {
     const r = Math.max(18, bounds.radius)

@@ -5,6 +5,7 @@ import {
   BarChart3,
   Building2,
   Check,
+  Compass,
   ExternalLink,
   GitBranch,
   GitFork,
@@ -41,6 +42,8 @@ interface TopBarProps {
   onChangeTheme: (themeId: ThemeId) => void
   onOpenPalette: () => void
   onOpenInsights: () => void
+  onStartTour: () => void
+  tourActive: boolean
 }
 
 export function TopBar({
@@ -59,6 +62,8 @@ export function TopBar({
   onChangeTheme,
   onOpenPalette,
   onOpenInsights,
+  onStartTour,
+  tourActive,
 }: TopBarProps) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [draftToken, setDraftToken] = useState(token)
@@ -318,6 +323,21 @@ export function TopBar({
         >
           <BarChart3 className="h-3.5 w-3.5" />
           <span className="hidden md:inline">Insights</span>
+        </button>
+
+        {/* Guided 60-Second Onboarding Tour Button */}
+        <button
+          type="button"
+          onClick={onStartTour}
+          className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+            tourActive
+              ? 'border-sky-400/60 bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/40'
+              : 'border-sky-400/25 bg-sky-500/10 text-sky-200 hover:border-sky-400/45 hover:bg-sky-500/20'
+          }`}
+          title="Start 60-second auto-guided repo tour"
+        >
+          <Compass className="h-3.5 w-3.5" />
+          <span className="hidden md:inline">Tour</span>
         </button>
 
         {/* Settings Popover */}
