@@ -4,9 +4,29 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>GitMap — 3D Codebase Explorer</title>
+    <meta
+      name="description"
+      content="Explore any public GitHub repository as an interactive 3D city with live dependency arcs, multi-hop blast radius simulation, shortest path tracing, and commit churn heatmaps."
+    />
+    <meta name="theme-color" content="#0d1117" />
+
+    <!-- Open Graph / Social Previews -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="GitMap — 3D Codebase Explorer" />
+    <meta
+      property="og:description"
+      content="Turn any public GitHub repo into a navigable 3D city. Visualize sub-districts, trace import chains, simulate transitive blast radius, and explore live Git commit activity."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="GitMap — 3D Codebase Explorer" />
+    <meta
+      name="twitter:description"
+      content="Explore any public GitHub repository as an interactive 3D city with live code inspection and blast radius simulation."
+    />
+
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
-  <body class="bg-[#090d16] text-slate-100 antialiased overflow-hidden select-none">
+  <body class="bg-[#0d1117] text-slate-100 antialiased overflow-hidden select-none">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

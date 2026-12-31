@@ -759,8 +759,10 @@ export function App() {
       {/* Phase 5: Floating Shortest Path Breadcrumb Bar */}
       {shortestPath && !tourActive && (
         <div
-          className={`pointer-events-auto fixed bottom-[68px] z-20 flex max-w-[calc(100vw-320px)] flex-wrap items-center gap-2 rounded-2xl glass-panel border-emerald-400/40 px-3.5 py-2 text-xs shadow-xl ${
-            showInspector ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
+          className={`pointer-events-auto fixed bottom-[68px] z-20 flex flex-wrap items-center gap-2 rounded-2xl glass-panel border-emerald-400/40 px-3.5 py-2 text-xs shadow-xl ${
+            showInspector
+              ? 'right-[420px] hidden max-w-[calc(100vw-736px)] lg:flex'
+              : 'right-4 hidden max-w-[calc(100vw-320px)] sm:flex'
           }`}
         >
           <span className="flex items-center gap-1 font-semibold text-emerald-300">
@@ -802,8 +804,10 @@ export function App() {
 
       {/* Bottom HUD Controls */}
       <div
-        className={`pointer-events-auto fixed bottom-4 z-20 flex max-w-[calc(100vw-320px)] flex-wrap items-center justify-end gap-2 transition-all ${
-          showInspector ? 'right-[420px] hidden lg:flex' : 'right-4 hidden sm:flex'
+        className={`pointer-events-auto fixed bottom-4 z-20 flex flex-wrap items-center justify-end gap-2 transition-all ${
+          showInspector
+            ? 'right-[420px] hidden max-w-[calc(100vw-736px)] lg:flex'
+            : 'right-4 hidden max-w-[calc(100vw-320px)] sm:flex'
         }`}
       >
         <div className="flex items-center rounded-xl glass-panel p-1 text-[11px] font-medium">

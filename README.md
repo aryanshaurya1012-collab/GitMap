@@ -1,64 +1,46 @@
 # GitMap — 3D Codebase Explorer
 
-Turn any public GitHub repository into an interactive 3D city. Folders become districts, source files become log-scaled skyscrapers, and live dependency graphs light up the skyline so you can inspect blast radius before touching a line of code.
+Turn any public GitHub repository into an interactive 3D city of neighborhoods and skyscrapers.
+Inspect live code, trace dependency chains, simulate multi-hop blast radius, and spot commit hotspots before touching a line of code.
 
-## Features
+## Key Features
 
-- **3D Codebase City** — Instant rendering of any public GitHub repository (`owner/repo` or full URL) plus a built-in 73-file offline demo monorepo (`pulse-cloud/platform`).
-- **Live Raw Code Inspector** — Fetches files directly from `raw.githubusercontent.com` (no REST API rate limit) with per-repo in-memory caching, line numbers, lightweight syntax coloring, and one-click copy.
-- **Dependency Arcs & Blast Radius Mode** — Client-side ES/CommonJS import parser scans up to 60 source files in parallel batches to draw elevated 3D arcs:
-  - **Cyan arcs**: outgoing imports this file depends on.
-  - **Amber arcs**: incoming dependents (Blast Radius) that rely on this file.
-  - Unrelated buildings dim automatically so coupled paths stand out immediately.
-- **View Modes (`Language` · `Risk Heatmap` · `Districts`)** — Switch between extension coloring, a composite cool-to-hot risk heatmap (`incoming dependents × 3 + log(size)`), or distinct per-folder district palettes.
-- **Command Palette (`Ctrl+K` / `Cmd+K`)** — Fuzzy-search across every file and district with full keyboard navigation (`↑`, `↓`, `Enter`, `Esc`).
-- **Repo Architecture Report** — Top 5 core hub / high-risk files, language breakdown bar, and clickable jump-to-building links.
-- **Instant Insights + Optional Gemini Explain** — Every file gets zero-key role classification, change risk badge, and a structural summary. Optionally add a Gemini API key in Settings to generate a plain-English summary and refactoring suggestion.
-- **Demo Polish** — Gentle **Auto-Orbit** turntable toggle, one-click **Snapshot PNG** capture, and `R` shortcut to reset the camera.
+- **3D City & 2-Level Sub-Districts** — Renders any public GitHub repo (`owner/repo` or full URL) with authentic GitHub Linguist colors, log-scaled building heights, stepped crowns, rooftop beacons for hubs/entrypoints, soft shadows, and automatic 2-level sub-district grouping for large monorepos.
+- **Multi-Hop Blast Radius Simulator** — Click **Simulate Impact** on any file to run a BFS across transitive dependents, coloring Hop 1 (crimson), Hop 2 (amber), and Hop 3+ (gold) with an expanding 3D ground shockwave and cascade arcs.
+- **Shortest Path Tracer** — Click **Trace Path** to pick a target file and illuminate the shortest dependency chain in emerald 3D arcs with numbered step badges (`1 → 2 → 3`) and a clickable breadcrumb bar.
+- **60-Second Guided Repo Tour** — Press **Tour** for an automated 5-stop walkthrough tailored to the loaded repo (Entrypoint, Core Hub, Tallest Skyscraper, Top Orchestrator, and City Overview) with **Auto-Play** and arrow-key navigation.
+- **Live Git Commit Activity & Churn** — Switch to **Activity** mode to light up recently modified files from real GitHub commit history (with graceful offline demo fallback) and inspect recent commits and top contributors.
+- **4 Studio Themes** — Switch seamlessly between **GitHub Aurora** (multi-color atmospheric sky dome), **GitHub Light**, **Blueprint**, and **Obsidian** (persisted in `localStorage`).
+- **Live Code Inspector & Optional Gemini Explain** — Fetches raw source directly from `raw.githubusercontent.com` (zero REST API rate limit) with per-repo caching, syntax coloring, instant zero-key structural insights, and an optional Gemini API key in Settings.
+- **Command Palette & Demo Polish** — Fuzzy-search files and districts with `Ctrl+K` / `Cmd+K`, open the **Insights** architecture report, toggle **Auto-Orbit**, or capture a **Snapshot PNG**.
 
-## Getting Started
+## Tech Stack
+
+- **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide Icons
+- **3D Engine:** Three.js, React Three Fiber, Drei
+- **Data & Analysis:** GitHub REST API + `raw.githubusercontent.com`, client-side regex import/export parser, BFS graph analysis, optional Gemini REST API
+
+## Local Setup
 
 ```bash
 npm install
 npm run dev
 ```
 
-Build and lint:
+Open `http://127.0.0.1:5173/`. An offline 73-file full-stack TypeScript demo repository (`pulse-cloud/platform`) loads immediately so everything works out of the box without a network call or API key.
+
+## Optional API Keys (Stored Locally)
+
+Click **Settings** in the top bar to optionally add keys stored only in your browser's `localStorage`:
+
+- **GitHub Personal Access Token** — Increases the GitHub API rate limit from 60 to 5,000 req/hr and enables deeper commit churn scans.
+- **Gemini API Key** — Powers the on-demand **Explain with Gemini** card inside the file inspector's **Insights** tab.
+
+## Production Build & Deploy
 
 ```bash
 npm run build
 npm run lint
 ```
 
-## Optional API Keys (Stored Locally)
-
-Open **Settings** in the top bar to optionally configure:
-
-- **GitHub Personal Access Token** — Raises the GitHub API rate limit from 60 to 5,000 requests/hour (saved in `localStorage`, sent only to `api.github.com`).
-- **Gemini API Key** — Enables the on-demand **Explain with Gemini** button in the file inspector's Insights tab (saved in `localStorage`, truncates source to 8,000 chars).
-
-## Architecture
-
-```text
-src/
-  components/
-    CityScene.tsx         # R3F Canvas, instanced buildings, view modes, smooth camera rig
-    DependencyArcs.tsx    # Elevated QuadraticBezierLine arcs & animated pulse particles
-    FileInspector.tsx     # Tabbed drawer (Overview, Code, Insights)
-    CommandPalette.tsx    # Ctrl+K fuzzy search modal for files & districts
-    RepoInsightsModal.tsx # Repo-wide risk ranking & language breakdown overlay
-    TopBar.tsx            # Glassmorphic nav bar, search trigger, settings popover
-    Legend.tsx            # Dynamic legend matching Language / Risk / Districts mode
-    HoverTooltip.tsx      # Viewport-clamped compact hover HUD
-  lib/
-    github.ts             # GitHub metadata + recursive tree fetcher & noise filtering
-    fileContent.ts        # raw.githubusercontent.com fetcher & in-memory cache
-    importParser.ts       # Regex import/export/LOC parser & batched dependency scanner
-    cityLayout.ts         # District shelf packing & log-scale height engine
-    architect.ts          # Risk scoring, role classification, repo report, Gemini helper
-    format.ts             # Extension palette & formatters
-  data/
-    demoRepo.ts           # Bundled 73-file full-stack TypeScript demo with real imports
-  types/
-    repo.ts               # Shared TypeScript interfaces
-```
+Includes a ready-to-use `vercel.json` for zero-config static deployment on Vercel.
