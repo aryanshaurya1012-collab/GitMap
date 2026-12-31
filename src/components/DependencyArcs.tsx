@@ -14,6 +14,8 @@ const ROOF_HEIGHT = 0.085
 const SETBACK_THRESHOLD = 3.8
 const SETBACK_HEIGHT_RATIO = 0.18
 const MAX_ALL_ROADS_EDGES = 260
+const MAX_ANIMATED_ARCS = 40
+const PACKETS_PER_ARC = 2
 
 export const OUTGOING_COLOR = '#38bdf8' // cyan — files this building imports
 export const INCOMING_COLOR = '#fb923c' // amber/orange — blast radius dependents
@@ -61,48 +63,84 @@ function buildArc(
   return { key, start, mid, end, curve, color, lineWidth, endpointMode }
 }
 
-const PARTICLE_GEOMETRY = new THREE.SphereGeometry(0.17, 10, 10)
+const PARTICLE_GEOMETRY = new THREE.SphereGeometry(0.19, 12, 12)
 
-function PulseParticles({ arcs, speed = 0.55 }: { arcs: ArcCurveData[]; speed?: number }) {
+function PulseParticles({
+  arcs,
+  speed = 0.55,
+  isLight = false,
+}: {
+  arcs: ArcCurveData[]
+  speed?: number
+  isLight?: boolean
+}) {
   const meshRef = useRef<THREE.InstancedMesh | null>(null)
   const dummy = useMemo(() => new THREE.Object3D(), [])
   const tempPos = useMemo(() => new THREE.Vector3(), [])
   const tempColor = useMemo(() => new THREE.Color(), [])
+  const whiteColor = useMemo(() => new THREE.Color('#ffffff'), [])
+
+  // Gracefully cap animated fiber-optic orbs to keep 60fps rock-solid on dense graphs
+  const animatedArcs = useMemo(
+    () => (arcs.length > MAX_ANIMATED_ARCS ? arcs.slice(0, MAX_ANIMATED_ARCS) : arcs),
+    [arcs],
+  )
+  const instanceCount = animatedArcs.length * PACKETS_PER_ARC
 
   useFrame(({ clock }) => {
     const mesh = meshRef.current
-    if (!mesh || arcs.length === 0) return
+    if (!mesh || instanceCount === 0) return
 
     const elapsed = clock.getElapsedTime()
-    for (let i = 0; i < arcs.length; i++) {
-      const arc = arcs[i]
-      const rawT = (elapsed * speed + i * 0.16) % 1
-      arc.curve.getPoint(rawT, tempPos)
+    let instanceIdx = 0
 
-      const scale = 0.65 + Math.sin(rawT * Math.PI) * 0.78
-      dummy.position.copy(tempPos)
-      dummy.scale.setScalar(scale)
-      dummy.updateMatrix()
-      mesh.setMatrixAt(i, dummy.matrix)
+    for (let i = 0; i < animatedArcs.length; i++) {
+      const arc = animatedArcs[i]
+      const baseOffset = i * 0.17
 
-      tempColor.set(arc.color)
-      mesh.setColorAt(i, tempColor)
+      for (let p = 0; p < PACKETS_PER_ARC; p++) {
+        // Lead bright packet + staggered trailing companion packet
+        const stagger = p === 0 ? 0 : 0.5
+        const rawT = (elapsed * speed + baseOffset + stagger) % 1
+        arc.curve.getPoint(rawT, tempPos)
+
+        const envelope = Math.sin(rawT * Math.PI)
+        const packetScale = p === 0 ? 0.55 + envelope * 0.92 : 0.42 + envelope * 0.62
+        dummy.position.copy(tempPos)
+        dummy.scale.setScalar(packetScale)
+        dummy.updateMatrix()
+        mesh.setMatrixAt(instanceIdx, dummy.matrix)
+
+        tempColor.set(arc.color)
+        if (!isLight && p === 0) {
+          tempColor.lerp(whiteColor, 0.35)
+        }
+        mesh.setColorAt(instanceIdx, tempColor)
+        instanceIdx += 1
+      }
     }
 
     mesh.instanceMatrix.needsUpdate = true
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
   })
 
-  if (arcs.length === 0) return null
+  if (instanceCount === 0) return null
 
   return (
     <instancedMesh
-      key={`pulses-${arcs.length}`}
+      key={`pulses-${instanceCount}-${isLight ? 'l' : 'd'}`}
       ref={meshRef}
-      args={[PARTICLE_GEOMETRY, undefined, arcs.length]}
+      args={[PARTICLE_GEOMETRY, undefined, instanceCount]}
       raycast={() => null}
     >
-      <meshBasicMaterial color="#ffffff" toneMapped={false} />
+      <meshBasicMaterial
+        color="#ffffff"
+        transparent
+        opacity={isLight ? 0.92 : 0.96}
+        blending={isLight ? THREE.NormalBlending : THREE.AdditiveBlending}
+        depthWrite={false}
+        toneMapped={false}
+      />
     </instancedMesh>
   )
 }
@@ -114,6 +152,7 @@ interface DependencyArcsProps {
   arcViewMode: ArcViewMode
   webColor: string
   webOpacity: number
+  isLight: boolean
   blastRadius: BlastRadiusResult | null
   shortestPath: ShortestPathResult | null
 }
@@ -125,6 +164,7 @@ export function DependencyArcs({
   arcViewMode,
   webColor,
   webOpacity,
+  isLight,
   blastRadius,
   shortestPath,
 }: DependencyArcsProps) {
@@ -284,8 +324,12 @@ export function DependencyArcs({
         </group>
       ))}
 
-      {/* Traveling animated pulse beads along active arcs */}
-      <PulseParticles arcs={activeArcs} speed={blastRadius ? 0.7 : shortestPath ? 0.85 : 0.55} />
+      {/* Traveling animated fiber-optic light orbs along active arcs */}
+      <PulseParticles
+        arcs={activeArcs}
+        speed={blastRadius ? 0.68 : shortestPath ? 0.85 : 0.55}
+        isLight={isLight}
+      />
     </group>
   )
 }

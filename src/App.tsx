@@ -6,6 +6,7 @@ import {
   Camera,
   Crosshair,
   Flame,
+  Globe,
   Info,
   KeyRound,
   Layers,
@@ -13,6 +14,7 @@ import {
   Network,
   Orbit,
   Palette,
+  Play,
   Radar,
   RotateCcw,
   Route,
@@ -108,6 +110,7 @@ export function App() {
   const [autoOrbit, setAutoOrbit] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [insightsOpen, setInsightsOpen] = useState(false)
+  const [showQuickStart, setShowQuickStart] = useState(true)
 
   // Phase 5 mutual-exclusive modes
   const [simulationOrigin, setSimulationOrigin] = useState<string | null>(null)
@@ -206,6 +209,7 @@ export function App() {
   )
 
   const handleStartTour = useCallback(() => {
+    setShowQuickStart(false)
     if (tourActive) {
       exitTour()
       return
@@ -216,6 +220,32 @@ export function App() {
     setTourAutoPlay(false)
     applyTourStop(0)
   }, [tourActive, exitTour, applyTourStop])
+
+  const handleQuickSimulateBlastRadius = useCallback(() => {
+    setShowQuickStart(false)
+    setPaletteOpen(false)
+    setInsightsOpen(false)
+    setTourActive(false)
+    setTourAutoPlay(false)
+    setShortestPath(null)
+    setTraceError(null)
+    setAutoOrbit(false)
+
+    // Pick the repo's highest-impact Core Hub (most incoming dependents, tie-break by size)
+    let best = layout.buildings[0]
+    let bestDeps = -1
+    for (const b of layout.buildings) {
+      const deps = graph.importedBy[b.id]?.length ?? 0
+      if (deps > bestDeps || (deps === bestDeps && best && b.file.size > best.file.size)) {
+        bestDeps = deps
+        best = b
+      }
+    }
+    if (!best) return
+    setSelectedId(best.id)
+    setSimulationOrigin(best.id)
+    setFocusTarget({ kind: 'building', building: best, nonce: Date.now() })
+  }, [layout.buildings, graph.importedBy])
 
   const handleTourPrev = useCallback(() => {
     applyTourStop(Math.max(0, tourIndex - 1))
@@ -354,6 +384,7 @@ export function App() {
     activityAbortRef.current?.abort()
     clearPhase5Modes()
     exitTour()
+    setShowQuickStart(false)
     setError(null)
     setRepoData(DEMO_REPO)
     setInputValue('')
@@ -378,6 +409,7 @@ export function App() {
       activityAbortRef.current?.abort()
       clearPhase5Modes()
       exitTour()
+      setShowQuickStart(false)
       setLoading(true)
       setError(null)
       setHover(null)
@@ -433,6 +465,7 @@ export function App() {
       setAutoOrbit(false)
       setTourActive(false)
       setTourAutoPlay(false)
+      setShowQuickStart(false)
       setSelectedId(building.id)
       setTraceError(null)
       setFocusTarget({ kind: 'building', building, nonce: Date.now() })
@@ -447,6 +480,7 @@ export function App() {
       setAutoOrbit(false)
       setTourActive(false)
       setTourAutoPlay(false)
+      setShowQuickStart(false)
       setSelectedId(target.id)
       setTraceError(null)
       setFocusTarget({ kind: 'building', building: target, nonce: Date.now() })
@@ -459,6 +493,7 @@ export function App() {
       setAutoOrbit(false)
       setTourActive(false)
       setTourAutoPlay(false)
+      setShowQuickStart(false)
       setSelectedId(null)
       clearPhase5Modes()
       setFocusTarget({ kind: 'district', district, nonce: Date.now() })
@@ -523,6 +558,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
+        setShowQuickStart(false)
         setInsightsOpen(false)
         setPaletteOpen((prev) => !prev)
         return
@@ -622,10 +658,12 @@ export function App() {
         onSaveGeminiKey={handleSaveGeminiKey}
         onChangeTheme={setThemeId}
         onOpenPalette={() => {
+          setShowQuickStart(false)
           setInsightsOpen(false)
           setPaletteOpen(true)
         }}
         onOpenInsights={() => {
+          setShowQuickStart(false)
           setPaletteOpen(false)
           setInsightsOpen(true)
           if (!repoData.meta.isDemo && !activity) {
@@ -740,6 +778,45 @@ export function App() {
             <span className="h-4 w-4 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
             Scanning repository tree &amp; constructing skyline…
           </div>
+        </div>
+      )}
+
+      {/* Phase 8B: One-Click First-Impression Quick-Start Pill */}
+      {showQuickStart && !loading && !tourActive && !showInspector && !blastRadius && !shortestPath && (
+        <div className="pointer-events-auto fixed bottom-[76px] left-1/2 z-30 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-2xl glass-panel px-2.5 py-2 shadow-2xl">
+          <button
+            type="button"
+            onClick={handleQuickSimulateBlastRadius}
+            className="flex items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 transition hover:border-rose-400/60 hover:bg-rose-500/25"
+          >
+            <Zap className="h-3.5 w-3.5 text-rose-400" />
+            Simulate Blast Radius
+          </button>
+          <button
+            type="button"
+            onClick={handleStartTour}
+            className="flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:border-sky-400/60 hover:bg-sky-500/25"
+          >
+            <Play className="h-3.5 w-3.5 text-sky-400" />
+            60s Guided Tour
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSubmitRepo('pmndrs/zustand')}
+            className="flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:border-emerald-400/60 hover:bg-emerald-500/25"
+          >
+            <Globe className="h-3.5 w-3.5 text-emerald-400" />
+            Explore Live Repo
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowQuickStart(false)}
+            className="ml-0.5 rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+            aria-label="Dismiss quick start"
+            title="Dismiss"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 

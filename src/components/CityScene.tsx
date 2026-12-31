@@ -367,9 +367,11 @@ function PathStepBadge({ building, step }: { building: BuildingNode; step: numbe
 function ShockwaveRipple({
   origin,
   maxRadius,
+  isLight,
 }: {
   origin: BuildingNode
   maxRadius: number
+  isLight: boolean
 }) {
   const ring1Ref = useRef<THREE.Mesh | null>(null)
   const ring2Ref = useRef<THREE.Mesh | null>(null)
@@ -382,11 +384,13 @@ function ShockwaveRipple({
       const scale = 1 + phase * Math.max(12, maxRadius * 0.9)
       mesh.scale.set(scale, scale, 1)
       const mat = mesh.material as THREE.MeshBasicMaterial
-      mat.opacity = Math.pow(1 - phase, 1.55) * 0.72
+      mat.opacity = Math.pow(1 - phase, 1.55) * (isLight ? 0.55 : 0.72)
     }
     updateRing(ring1Ref.current, 0)
     updateRing(ring2Ref.current, 0.5)
   })
+
+  const blending = isLight ? THREE.NormalBlending : THREE.AdditiveBlending
 
   return (
     <group position={[origin.x, PAD_HEIGHT + 0.05, origin.z]}>
@@ -396,6 +400,7 @@ function ShockwaveRipple({
           color="#ef4444"
           transparent
           opacity={0.65}
+          blending={blending}
           side={THREE.DoubleSide}
           depthWrite={false}
           toneMapped={false}
@@ -407,11 +412,113 @@ function ShockwaveRipple({
           color="#f97316"
           transparent
           opacity={0.5}
+          blending={blending}
           side={THREE.DoubleSide}
           depthWrite={false}
           toneMapped={false}
         />
       </mesh>
+    </group>
+  )
+}
+
+/**
+ * Triple concentric neon ground rings marking the Hop 1 (Crimson),
+ * Hop 2 (Amber), and Hop 3+ (Gold) blast radius zones around the origin.
+ */
+function ConcentricImpactRings({
+  origin,
+  blastRadius,
+  buildings,
+  maxRadius,
+  isLight,
+}: {
+  origin: BuildingNode
+  blastRadius: BlastRadiusResult
+  buildings: BuildingNode[]
+  maxRadius: number
+  isLight: boolean
+}) {
+  const core1Ref = useRef<THREE.Mesh | null>(null)
+  const core2Ref = useRef<THREE.Mesh | null>(null)
+  const core3Ref = useRef<THREE.Mesh | null>(null)
+
+  const radii = useMemo(() => {
+    let maxH1 = 0
+    let maxH2 = 0
+    let maxH3 = 0
+
+    for (const b of buildings) {
+      const hop = blastRadius.hopMap.get(b.id)
+      if (!hop || hop === 0) continue
+      const d = Math.hypot(b.x - origin.x, b.z - origin.z)
+      if (hop === 1 && d > maxH1) maxH1 = d
+      else if (hop === 2 && d > maxH2) maxH2 = d
+      else if (hop >= 3 && d > maxH3) maxH3 = d
+    }
+
+    const r1 = Math.max(5.2, Math.min(maxRadius * 0.44, maxH1 > 0 ? maxH1 + 1.2 : 6.0))
+    const r2 = Math.max(r1 + 4.2, Math.min(maxRadius * 0.74, maxH2 > 0 ? maxH2 + 1.4 : r1 + 5.2))
+    const r3 = Math.max(r2 + 4.2, Math.min(maxRadius * 1.06, maxH3 > 0 ? maxH3 + 1.6 : r2 + 5.2))
+    return [r1, r2, r3] as const
+  }, [origin, blastRadius, buildings, maxRadius])
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime()
+    const baseOpacity = isLight ? 0.76 : 0.92
+    if (core1Ref.current) {
+      ;(core1Ref.current.material as THREE.MeshBasicMaterial).opacity =
+        baseOpacity - 0.12 + Math.sin(t * 2.4) * 0.12
+    }
+    if (core2Ref.current) {
+      ;(core2Ref.current.material as THREE.MeshBasicMaterial).opacity =
+        baseOpacity - 0.16 + Math.sin(t * 2.4 - 0.9) * 0.12
+    }
+    if (core3Ref.current) {
+      ;(core3Ref.current.material as THREE.MeshBasicMaterial).opacity =
+        baseOpacity - 0.2 + Math.sin(t * 2.4 - 1.8) * 0.12
+    }
+  })
+
+  const blending = isLight ? THREE.NormalBlending : THREE.AdditiveBlending
+  const specs = [
+    { radius: radii[0], color: IMPACT_HOP_COLORS.hop1, ref: core1Ref, haloOpacity: isLight ? 0.14 : 0.28 },
+    { radius: radii[1], color: IMPACT_HOP_COLORS.hop2, ref: core2Ref, haloOpacity: isLight ? 0.12 : 0.24 },
+    { radius: radii[2], color: IMPACT_HOP_COLORS.hop3Plus, ref: core3Ref, haloOpacity: isLight ? 0.1 : 0.2 },
+  ] as const
+
+  return (
+    <group position={[origin.x, PAD_HEIGHT + 0.04, origin.z]}>
+      {specs.map(({ radius, color, ref, haloOpacity }, idx) => (
+        <group key={`impact-zone-${idx}`}>
+          {/* Soft wide neon halo ring */}
+          <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+            <ringGeometry args={[Math.max(0.5, radius - 0.52), radius + 0.52, 96]} />
+            <meshBasicMaterial
+              color={color}
+              transparent
+              opacity={haloOpacity}
+              blending={blending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+              toneMapped={false}
+            />
+          </mesh>
+          {/* Crisp bright core ring */}
+          <mesh ref={ref} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
+            <ringGeometry args={[Math.max(0.5, radius - 0.13), radius + 0.13, 96]} />
+            <meshBasicMaterial
+              color={color}
+              transparent
+              opacity={isLight ? 0.78 : 0.92}
+              blending={blending}
+              side={THREE.DoubleSide}
+              depthWrite={false}
+              toneMapped={false}
+            />
+          </mesh>
+        </group>
+      ))}
     </group>
   )
 }
@@ -1116,7 +1223,22 @@ function BuildingsLayer({
         />
       )}
 
-      {originBuilding && <ShockwaveRipple origin={originBuilding} maxRadius={boundsRadius} />}
+      {originBuilding && blastRadius && (
+        <>
+          <ConcentricImpactRings
+            origin={originBuilding}
+            blastRadius={blastRadius}
+            buildings={buildings}
+            maxRadius={boundsRadius}
+            isLight={theme.isLight}
+          />
+          <ShockwaveRipple
+            origin={originBuilding}
+            maxRadius={boundsRadius}
+            isLight={theme.isLight}
+          />
+        </>
+      )}
 
       {connectedHighlights.map(({ building, color }) => {
         const ringRadius = Math.max(building.width, building.depth) * 0.88
@@ -1744,6 +1866,7 @@ export function CityScene({
           arcViewMode={arcViewMode}
           webColor={theme.scene.arcWebColor}
           webOpacity={theme.scene.arcWebOpacity}
+          isLight={theme.isLight}
           blastRadius={blastRadius}
           shortestPath={shortestPath}
         />
